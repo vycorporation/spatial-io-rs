@@ -2,7 +2,7 @@
 
 ## Latest audit
 
-2026-12-19 UTC | Repository audit of [`33df7059`](https://github.com/vycorporation/spatial-io-rs/commit/33df705958748c81932a577bad2a24e54220c738) | Audit model: Astra 6.3 High | Remediation: pending (not requested); fix model: N/A.
+2026-12-19 UTC | [Repository audit](https://github.com/vycorporation/spatial-io-rs/pull/26) of [`33df7059`](https://github.com/vycorporation/spatial-io-rs/commit/33df705958748c81932a577bad2a24e54220c738) | Audit model: Astra 6.3 High | Remediation: pending (not requested); fix model: N/A.
 
 Read this file before changing geometry, coordinate, CRS, GeoTIFF, GeoParquet,
 or publication behavior.
