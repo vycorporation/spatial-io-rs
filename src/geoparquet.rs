@@ -71,8 +71,9 @@ pub struct WriteReport {
 /// returns [`SpatialIoError::PublishedDurabilityUnconfirmed`] with the published
 /// length and checksum, even though the destination may already have changed.
 /// Other platforms do not attempt directory synchronization here. The destination
-/// is not reported as successful until the
-/// complete artifact has been synced and attested.
+/// is not reported as successful until the complete artifact has been synced and
+/// attested. The collection path rejects a variable-width column that cannot fit
+/// its Arrow 32-bit offsets. Use the bounded writer for larger line batches.
 pub fn write_geoparquet(
     path: impl AsRef<Path>,
     collection: &FeatureCollectionV1,
@@ -97,6 +98,7 @@ pub fn write_geoparquet(
             ))),
         })
         .collect::<Result<Vec<_>, _>>()?;
+    validate_collection_offsets(collection, &geometries)?;
     let row_bounds = geometries
         .iter()
         .map(|geometry| bounds(geometry))
@@ -442,6 +444,93 @@ fn complete_projected_base_crs(
     crs.as_object_mut()
         .expect("EPSG converter returned an object")
         .insert("base_crs".into(), complete);
+    Ok(())
+}
+
+// Binary and Utf8 use signed 32-bit offsets. Preflight each column before
+// allocating the WKB buffers or invoking Arrow's infallible array builders.
+const ARROW_OFFSET_MAX: usize = i32::MAX as usize;
+
+fn add_offset(total: usize, bytes: usize) -> Result<usize, SpatialIoError> {
+    total
+        .checked_add(bytes)
+        .filter(|&n| n <= ARROW_OFFSET_MAX)
+        .ok_or_else(offset_limit)
+}
+
+fn offset_limit() -> SpatialIoError {
+    SpatialIoError::ResourceLimit {
+        resource: "GeoParquet variable-width column bytes",
+        limit: ARROW_OFFSET_MAX,
+    }
+}
+
+fn xy_bytes(points: usize) -> Result<usize, SpatialIoError> {
+    // Each coordinate consumes 16 bytes, so the tighter Arrow32 representation
+    // limit also guarantees that the WKB u32 point count fits.
+    points
+        .checked_mul(16)
+        .filter(|&n| n <= ARROW_OFFSET_MAX)
+        .ok_or_else(offset_limit)
+}
+
+fn polygon_wkb_bytes(polygon: &Polygon) -> Result<usize, SpatialIoError> {
+    std::iter::once(polygon.exterior())
+        .chain(polygon.interiors())
+        .try_fold(9, |total, ring| {
+            add_offset(add_offset(total, 4)?, xy_bytes(ring.points().len())?)
+        })
+}
+
+fn geometry_wkb_bytes(geometry: &GeometryV1) -> Result<usize, SpatialIoError> {
+    match geometry {
+        GeometryV1::LineString(line) => add_offset(9, xy_bytes(line.points().len())?),
+        GeometryV1::Polygon(polygon) => polygon_wkb_bytes(polygon),
+        GeometryV1::MultiPolygon(multipolygon) => multipolygon
+            .polygons()
+            .iter()
+            .try_fold(9, |total, polygon| {
+                add_offset(total, polygon_wkb_bytes(polygon)?)
+            }),
+        _ => unreachable!("geometry types checked before offset validation"),
+    }
+}
+
+fn validate_collection_offsets(
+    collection: &FeatureCollectionV1,
+    geometries: &[&GeometryV1],
+) -> Result<(), SpatialIoError> {
+    let mut base = [0; 5];
+    for (feature, geometry) in collection.features.iter().zip(geometries) {
+        let sizes = [
+            feature.feature_id.len(),
+            feature.source_primitive_id.len(),
+            feature.group_id.as_ref().map_or(0, String::len),
+            feature
+                .conversion_profile_id
+                .as_ref()
+                .map_or(0, String::len),
+            geometry_wkb_bytes(geometry)?,
+        ];
+        for (total, size) in base.iter_mut().zip(sizes) {
+            *total = add_offset(*total, size)?;
+        }
+    }
+    for field in collection.attribute_schema.iter().filter(|field| {
+        matches!(
+            field.value_type,
+            AttributeType::Bytes | AttributeType::String
+        )
+    }) {
+        collection.features.iter().try_fold(0, |total, feature| {
+            let n = match feature.attributes.get(&field.name) {
+                Some(AttributeValue::Bytes(value)) => value.len(),
+                Some(AttributeValue::String(value)) => value.len(),
+                _ => 0,
+            };
+            add_offset(total, n)
+        })?;
+    }
     Ok(())
 }
 
@@ -925,6 +1014,30 @@ mod schema_boundary_tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[test]
+    fn arrow32_and_wkb_preflight_checks_exact_representation_boundaries() {
+        assert_eq!(
+            add_offset(ARROW_OFFSET_MAX - 1, 1).unwrap(),
+            ARROW_OFFSET_MAX
+        );
+        assert!(matches!(
+            add_offset(ARROW_OFFSET_MAX, 1),
+            Err(SpatialIoError::ResourceLimit { .. })
+        ));
+        assert!(matches!(
+            add_offset(usize::MAX, 1),
+            Err(SpatialIoError::ResourceLimit { .. })
+        ));
+        let max_line_points = (ARROW_OFFSET_MAX - 9) / 16;
+        assert!(add_offset(9, xy_bytes(max_line_points).unwrap()).is_ok());
+        assert!(
+            xy_bytes(max_line_points + 1)
+                .and_then(|n| add_offset(9, n))
+                .is_err()
+        );
+        assert!(xy_bytes(usize::MAX).is_err());
+    }
 
     #[test]
     fn distinguish_prepublication_failure_and_postpublication_sync_failure() {
