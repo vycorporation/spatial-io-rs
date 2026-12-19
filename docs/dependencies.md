@@ -14,7 +14,7 @@ tests and a reviewed dependency update.
 | `epsg-utils` | `0.0.3`, exact | Embedded EPSG-to-PROJJSON lookup | Optional `geoparquet`; isolated behind `Crs` |
 | `jsonschema` | `0.47.0`, exact | Complete offline GeoParquet/PROJJSON schema validation | Optional `geoparquet`; default features disabled; private |
 
-The crate targets Rust 1.92 and require no system GDAL, PROJ, or
+The crate targets Rust 1.92 and requires no system GDAL, PROJ, or
 GEOS installation.
 The young `epsg-utils` dependency is intentionally exact-pinned and exposed
 only through crate-owned errors and CRS values.

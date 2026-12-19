@@ -15,10 +15,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Point2::new(10.0, 10.0)?,
         Point2::new(20.0, 10.0)?,
     );
-    let path = CubicPath::new(vec![cubic])?;
+    let continuation = CubicBezier::new(
+        Point2::new(20.0, 10.0)?,
+        Point2::new(30.0, 10.0)?,
+        Point2::new(30.0, 20.0)?,
+        Point2::new(40.0, 20.0)?,
+    );
+    let path = CubicPath::new(vec![cubic, continuation])?;
     let derived = flatten_cubic_path(
         &path,
-        vec!["curve-0".to_owned()],
+        vec!["curve-0".to_owned(), "curve-1".to_owned()],
         FlattenOptions::new(0.25)?,
     )?;
     let collection = FeatureCollectionV1 {
@@ -31,21 +37,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             affine: None,
             raster_interpretation: None,
         },
-        attribute_schema: vec![AttributeFieldV1 {
-            name: "class".to_owned(),
-            value_type: AttributeType::String,
-            nullable: false,
-        }],
+        attribute_schema: vec![
+            AttributeFieldV1 {
+                name: "class".to_owned(),
+                value_type: AttributeType::String,
+                nullable: false,
+            },
+            AttributeFieldV1 {
+                name: "source_segment_ids_json".to_owned(),
+                value_type: AttributeType::String,
+                nullable: false,
+            },
+        ],
         features: vec![FeatureV1 {
             feature_id: "feature-0".to_owned(),
-            source_primitive_id: "curve-0".to_owned(),
+            source_primitive_id: "path-0".to_owned(),
             geometry: GeometryV1::LineString(derived.line),
-            attributes: BTreeMap::from([(
-                "class".to_owned(),
-                AttributeValue::String("edge".to_owned()),
-            )]),
+            attributes: BTreeMap::from([
+                (
+                    "class".to_owned(),
+                    AttributeValue::String("edge".to_owned()),
+                ),
+                (
+                    "source_segment_ids_json".to_owned(),
+                    AttributeValue::String(serde_json::to_string(&derived.source_primitive_ids)?),
+                ),
+            ]),
             group_id: None,
             conversion_profile_id: Some(derived.profile_id.to_owned()),
+            // This export keeps the source pixel frame, so the certified
+            // tolerance is already in the published geometry's coordinates.
             conversion_tolerance: Some(derived.tolerance),
         }],
     };
