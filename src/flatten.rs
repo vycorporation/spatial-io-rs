@@ -6,15 +6,18 @@ use num_rational::BigRational;
 use num_traits::{One, ToPrimitive, Zero};
 
 const MAX_SUBDIVISION_DEPTH: u8 = 32;
+const DEFAULT_MAX_EXAMINED_SUBCURVES: usize = 65_536;
 
 /// Options for deterministic cubic subdivision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlattenOptions {
     tolerance: f64,
+    max_examined_subcurves: usize,
 }
 
 impl FlattenOptions {
-    /// Creates options with a finite, positive tolerance in input units.
+    /// Creates options with a finite, positive tolerance in input units and
+    /// a budget of 65,536 examined subcurves per conversion.
     ///
     /// # Errors
     ///
@@ -24,7 +27,20 @@ impl FlattenOptions {
         if !tolerance.is_finite() || tolerance <= 0.0 {
             return Err(SpatialIoError::InvalidTolerance(tolerance));
         }
-        Ok(Self { tolerance })
+        Ok(Self {
+            tolerance,
+            max_examined_subcurves: DEFAULT_MAX_EXAMINED_SUBCURVES,
+        })
+    }
+
+    /// Sets an explicit work ceiling, shared by every segment in a path.
+    ///
+    /// Each examined root or child counts once. Zero declines all work.
+    /// A larger ceiling does not relax the deviation or depth checks.
+    #[must_use]
+    pub const fn with_max_examined_subcurves(mut self, limit: usize) -> Self {
+        self.max_examined_subcurves = limit;
+        self
     }
 
     /// Returns the effective tolerance.
@@ -53,7 +69,7 @@ pub struct DerivedLineString {
 ///
 /// # Errors
 ///
-/// Returns a subdivision-limit, endpoint-precision, or geometry error when
+/// Returns a resource, subdivision-limit, endpoint-precision, or geometry error when
 /// a certified result cannot be produced.
 pub fn flatten_cubic(
     cubic: &CubicBezier,
@@ -61,6 +77,8 @@ pub fn flatten_cubic(
 ) -> Result<DerivedLineString, SpatialIoError> {
     let mut points = vec![cubic.p0];
     let mut subdivision_count = 0;
+    let mut budget = WorkBudget::new(options.max_examined_subcurves);
+    budget.check_available()?;
     let (exact, certification) = exact_cubic(cubic, options);
     flatten_recursive(
         &exact,
@@ -68,6 +86,7 @@ pub fn flatten_cubic(
         0,
         &mut points,
         &mut subdivision_count,
+        &mut budget,
     )?;
     preserve_collapsed_endpoint(&mut points, cubic.p3);
     Ok(DerivedLineString {
@@ -97,7 +116,9 @@ pub fn flatten_cubic_path(
     }
     let mut points = vec![path.segments()[0].p0];
     let mut subdivision_count = 0;
+    let mut budget = WorkBudget::new(options.max_examined_subcurves);
     for cubic in path.segments() {
+        budget.check_available()?;
         let (exact, certification) = exact_cubic(cubic, options);
         flatten_recursive(
             &exact,
@@ -105,6 +126,7 @@ pub fn flatten_cubic_path(
             0,
             &mut points,
             &mut subdivision_count,
+            &mut budget,
         )?;
     }
     if let Some(cubic) = path.segments().last() {
@@ -125,13 +147,44 @@ fn preserve_collapsed_endpoint(points: &mut Vec<Point2>, endpoint: Point2) {
     }
 }
 
+struct WorkBudget {
+    limit: usize,
+    remaining: usize,
+}
+impl WorkBudget {
+    const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            remaining: limit,
+        }
+    }
+
+    fn check_available(&self) -> Result<(), SpatialIoError> {
+        if self.remaining == 0 {
+            return Err(SpatialIoError::ResourceLimit {
+                resource: "examined cubic subcurves",
+                limit: self.limit,
+            });
+        }
+        Ok(())
+    }
+
+    fn examine(&mut self) -> Result<(), SpatialIoError> {
+        self.check_available()?;
+        self.remaining -= 1;
+        Ok(())
+    }
+}
+
 fn flatten_recursive(
     cubic: &[ScaledPoint; 4],
     certification: &Certification,
     depth: u8,
     points: &mut Vec<Point2>,
     subdivision_count: &mut u64,
+    budget: &mut WorkBudget,
 ) -> Result<(), SpatialIoError> {
+    budget.examine()?;
     let (_, rounded_start) = rounded_endpoint(&cubic[0], certification)?;
     let (end, rounded_end) = rounded_endpoint(&cubic[3], certification)?;
     // Distance to a segment is convex: certifying all four exact control
@@ -154,10 +207,25 @@ fn flatten_recursive(
             max_depth: MAX_SUBDIVISION_DEPTH,
         });
     }
+    budget.check_available()?;
     let (left, right) = split_half(cubic);
     *subdivision_count += 1;
-    flatten_recursive(&left, certification, depth + 1, points, subdivision_count)?;
-    flatten_recursive(&right, certification, depth + 1, points, subdivision_count)
+    flatten_recursive(
+        &left,
+        certification,
+        depth + 1,
+        points,
+        subdivision_count,
+        budget,
+    )?;
+    flatten_recursive(
+        &right,
+        certification,
+        depth + 1,
+        points,
+        subdivision_count,
+        budget,
+    )
 }
 
 #[derive(Clone)]

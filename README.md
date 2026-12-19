@@ -72,7 +72,7 @@ spatial-io = { git = "https://github.com/vycorporation/spatial-io-rs", features 
 ```
 
 See [`examples/cubic_to_geoparquet.rs`](examples/cubic_to_geoparquet.rs) for
-complete local and georeferenced output construction.
+a complete pixel-coordinate export.
 See [`docs/attributes.md`](docs/attributes.md) for the exact declared-schema
 contract used by integrations such as `vectorizer-rs`.
 See [`docs/polygon-topology.md`](docs/polygon-topology.md) before constructing
@@ -80,6 +80,14 @@ polygon output; ring roles and multipart grouping are always explicit.
 See [`fixtures/interoperability/`](fixtures/interoperability/) for the
 checked-in pixel, local, and georeferenced GeoParquet validation matrix and
 exact independent-reader commands.
+
+## Adaptive conversion limits
+
+Adaptive flattening accepts a tolerance in the input coordinate units. The
+default total work budget is 65,536 examined subcurves per cubic or path.
+Callers with a justified larger workload can set an explicit
+`FlattenOptions::with_max_examined_subcurves` budget. Exhausting the budget
+returns `ResourceLimit` without a partial result or a relaxed tolerance.
 
 ## Coordinate and format rules
 
@@ -90,6 +98,8 @@ exact independent-reader commands.
 - Rotation and skew are preserved. GeoTIFF adapter
   `geotiff_reader_0_7_reference_v3` normalizes PixelIsPoint matrix origins by
   half both basis vectors; tiepoint/scale input is already corner-normalized.
+  ModelTransformation matrices must have the affine homogeneous row
+  `[0, 0, 0, 1]`; the reader returns the horizontal mapping on the raster plane.
 - Finite affine invertibility uses the exact determinant sign, independently
   of coefficient units. Non-finite transformed coordinates still fail.
 - Unknown, pixel, and local GeoParquet coordinates emit explicit `"crs": null`;

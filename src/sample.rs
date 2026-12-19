@@ -51,7 +51,8 @@ impl UniformSampleOptions {
 /// This profile provides no adaptive deviation guarantee. Its mathematical
 /// sampling rule matches the Java Toolset's interval interpretation; arithmetic
 /// order and runtime libraries can produce different intermediate vertex bits.
-/// Source controls should be normalized into the desired sampling frame first.
+/// A coordinate that is constant in all four controls is copied exactly at
+/// every sample. Normalize source controls into the desired sampling frame first.
 ///
 /// # Errors
 /// Returns a typed non-finite error if evaluation overflows. Endpoints are
@@ -63,6 +64,7 @@ pub fn sample_cubic(
 ) -> Result<LineString, SpatialIoError> {
     let mut points = Vec::with_capacity(options.vertices);
     points.push(cubic.p0);
+    let controls = [cubic.p0, cubic.p1, cubic.p2, cubic.p3];
     for i in 1..options.intervals {
         let t = f64::from(i) / f64::from(options.intervals);
         let u = 1.0 - t;
@@ -72,9 +74,17 @@ pub fn sample_cubic(
             3.0 * u * t.powi(2),
             t.powi(3),
         ];
-        let controls = [cubic.p0, cubic.p1, cubic.p2, cubic.p3];
-        let coordinate =
-            |axis: fn(Point2) -> f64| weights.iter().zip(controls).map(|(w, p)| w * axis(p)).sum();
+        let coordinate = |axis: fn(Point2) -> f64| {
+            let first = axis(controls[0]);
+            if controls[1..]
+                .iter()
+                .all(|&point| axis(point).to_bits() == first.to_bits())
+            {
+                first
+            } else {
+                weights.iter().zip(controls).map(|(w, p)| w * axis(p)).sum()
+            }
+        };
         points.push(Point2::new(coordinate(Point2::x), coordinate(Point2::y))?);
     }
     points.push(cubic.p3);

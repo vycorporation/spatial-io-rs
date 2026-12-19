@@ -219,3 +219,49 @@ fn distance_to_segment(point: Point2, start: Point2, end: Point2) -> f64 {
     };
     (point.x() - dx.mul_add(t, start.x())).hypot(point.y() - dy.mul_add(t, start.y()))
 }
+
+#[test]
+fn adaptive_work_budget_is_shared_across_path_segments_and_never_returns_partial_geometry() {
+    use spatial_io::SpatialIoError;
+
+    let point = |x, y| Point2::new(x, y).unwrap();
+    let a = CubicBezier::new(point(0., 0.), point(1., 0.), point(2., 0.), point(3., 0.));
+    let b = CubicBezier::new(point(3., 0.), point(4., 0.), point(5., 0.), point(6., 0.));
+    let options = FlattenOptions::new(0.1).unwrap();
+    let ids = || vec!["a".to_owned(), "b".to_owned()];
+    assert!(matches!(
+        flatten_cubic(&a, options.with_max_examined_subcurves(0)),
+        Err(SpatialIoError::ResourceLimit { limit: 0, .. })
+    ));
+    let path = CubicPath::new(vec![a, b]).unwrap();
+    assert!(matches!(
+        flatten_cubic_path(&path, ids(), options.with_max_examined_subcurves(1)),
+        Err(SpatialIoError::ResourceLimit { limit: 1, .. })
+    ));
+    let result = flatten_cubic_path(&path, ids(), options.with_max_examined_subcurves(2)).unwrap();
+    assert_eq!(
+        result.line.points(),
+        &[point(0., 0.), point(3., 0.), point(6., 0.)]
+    );
+    assert_eq!(result.source_primitive_ids, ids());
+
+    let curved = CubicBezier::new(point(0., 0.), point(0., 2.), point(2., 2.), point(2., 0.));
+    assert!(matches!(
+        flatten_cubic(&curved, options.with_max_examined_subcurves(1)),
+        Err(SpatialIoError::ResourceLimit { limit: 1, .. })
+    ));
+    let complete = flatten_cubic(&curved, options).unwrap();
+    assert!(complete.subdivision_count > 0);
+    let exact_budget = usize::try_from(complete.subdivision_count * 2 + 1).unwrap();
+    assert_eq!(
+        flatten_cubic(&curved, options.with_max_examined_subcurves(exact_budget)).unwrap(),
+        complete
+    );
+    assert!(matches!(
+        flatten_cubic(
+            &curved,
+            options.with_max_examined_subcurves(exact_budget - 1)
+        ),
+        Err(SpatialIoError::ResourceLimit { .. })
+    ));
+}

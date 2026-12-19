@@ -51,3 +51,23 @@ Polygon topology is explicit rather than inferred. A producer that creates a
 and `MultiPolygon` rows. The library validates topology but does not supply a
 polygonizer, infer ring roles from winding, or invent conversion provenance.
 See [`polygon-topology.md`](polygon-topology.md) for the complete contract.
+
+## Adaptive path conversion provenance
+
+`DerivedLineString` retains the source segment identities in traversal order
+and reports the certified tolerance in **input** coordinates. When emitting
+one row per path, use a stable path identity in `source_primitive_id`. If the
+consumer needs the segment sequence as well, declare an ordinary string
+attribute (for example, `source_segment_ids_json`) and store a JSON array in
+path order. Do not join IDs with an ambiguous delimiter or duplicate the row
+to represent its segments.
+
+`FeatureV1::conversion_tolerance` describes a bound in the *published
+geometry's* coordinate space. Copy the input tolerance only when both spaces
+are the same. After transforming the geometry, either flatten transformed
+controls in the destination space and use that certified tolerance, or leave
+the reserved tolerance null. To retain the original guarantee in the latter
+case, store the input tolerance and its source coordinate-space identity as
+separate declared attributes, alongside any applicable affine provenance.
+`transform_line_string` only transforms coordinates; it does not recertify
+the error of the transformed geometry.

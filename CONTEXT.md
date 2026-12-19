@@ -54,7 +54,7 @@ resolution.
 
 ## Deferred work
 
-Polygon topology, reprojection, raster warping, remote COG range access,
+Automatic polygonization, reprojection, raster warping, remote COG range access,
 automatic raster-band interpretation, GeoParquet reading, GeoJSON, broader
 QGIS/DuckDB/Sedona validation, and consumer runtime adapters require separate
 issues and evidence.
