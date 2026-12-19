@@ -92,6 +92,7 @@ fn chunks_preserve_typed_rows_null_schema_and_metadata() {
                 .unwrap();
             assert_eq!(absent.null_count(), b.num_rows());
         }
+        assert_eq!(ids, (0..521).collect::<Vec<_>>());
         snapshots.push((ids, metadata, checksum));
     }
     assert!(snapshots.windows(2).all(|w| w[0] == w[1]));
@@ -134,7 +135,10 @@ fn empty_output_and_late_error_are_truthful_and_atomic() {
     )
     .unwrap();
     assert!(geo["columns"]["geometry"].get("bbox").is_none());
-    assert!(geo["columns"]["geometry"]["crs"].is_null());
+    assert_eq!(
+        geo["columns"]["geometry"].get("crs"),
+        Some(&serde_json::Value::Null)
+    );
     assert_eq!(
         builder
             .build()
@@ -297,4 +301,53 @@ fn schema_width_is_bounded_even_with_empty_nullable_data() {
         })
     ));
     assert!(!path.exists());
+}
+
+#[test]
+fn omitted_and_explicit_nullable_values_share_the_same_admission_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut row = feature(1);
+    let budget = row.feature_id.len()
+        + row.source_primitive_id.len()
+        + row.conversion_profile_id.as_ref().unwrap().len()
+        + "id".len()
+        + 8;
+    let options = GeoParquetStreamOptions {
+        max_attribute_bytes_per_feature: budget,
+        ..Default::default()
+    };
+    let explicit = write_line_strings_geoparquet(
+        temp.path().join("explicit.parquet"),
+        &reference(),
+        &fields(),
+        [Ok(row.clone())],
+        options,
+    )
+    .unwrap();
+    row.attributes.remove("unavailable");
+    let omitted = write_line_strings_geoparquet(
+        temp.path().join("omitted.parquet"),
+        &reference(),
+        &fields(),
+        [Ok(row.clone())],
+        options,
+    )
+    .unwrap();
+    assert_eq!(explicit.sha256, omitted.sha256);
+
+    let output = temp.path().join("not-published.parquet");
+    assert!(matches!(
+        write_line_strings_geoparquet(
+            &output,
+            &reference(),
+            &fields(),
+            [Ok(row)],
+            GeoParquetStreamOptions {
+                max_attribute_bytes_per_feature: budget - 1,
+                ..options
+            }
+        ),
+        Err(SpatialIoError::ResourceLimit { .. })
+    ));
+    assert!(!output.exists());
 }

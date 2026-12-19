@@ -1,7 +1,7 @@
 //! Bounded iterator writer for independent `LineString` values.
 use super::{
-    attest, bounds, build_batch, build_geo_metadata, build_spatial_metadata, publication_error,
-    resolve_crs, sync_parent, validate_feature_metadata,
+    bounds, build_batch, build_geo_metadata, build_spatial_metadata, publication_error,
+    resolve_crs, validate_feature_metadata,
 };
 use crate::{AttributeFieldV1, FeatureV1, SpatialReference};
 use crate::{AttributeValue, FeatureCollectionV1, GeometryV1, SpatialIoError};
@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -26,9 +25,12 @@ pub struct GeoParquetStreamOptions {
     pub batch_rows: usize,
     /// Maximum number of rows admitted in this artifact.
     pub max_features: u64,
-    /// Maximum vertices admitted in a single `LineString`.
+    /// Maximum vertices admitted in a single `LineString`, subject to the
+    /// smaller limit implied by the encoded row budget.
     pub max_vertices_per_feature: usize,
-    /// Maximum total UTF-8/binary attribute and identity bytes per row.
+    /// Maximum logical bytes per row for identities and non-null attributes:
+    /// UTF-8 identity and attribute names, string/binary payload lengths, and
+    /// eight bytes per fixed scalar. Omitted and explicit nulls cost zero.
     pub max_attribute_bytes_per_feature: usize,
 }
 impl Default for GeoParquetStreamOptions {
@@ -36,7 +38,7 @@ impl Default for GeoParquetStreamOptions {
         Self {
             batch_rows: 256,
             max_features: 10_000_000,
-            max_vertices_per_feature: 65_537,
+            max_vertices_per_feature: 65_535,
             max_attribute_bytes_per_feature: 1_048_576,
         }
     }
@@ -67,7 +69,9 @@ pub struct GeoParquetStreamReport {
 /// batch plus Parquet buffers is retained. Callers must bound creation of each
 /// input feature too; iterator-owned source storage is outside this writer.
 /// Empty input produces a typed zero-row file with no aggregate bbox.
-/// The writer also caps encoded rows at 1 MiB, conversion batches at 64 MiB,
+/// The writer also caps estimated encoded rows at 1 MiB (9 byte WKB header,
+/// 16 bytes per XY vertex, logical identity/attribute bytes, and 16 bytes per
+/// declared attribute field), conversion batches at 64 MiB,
 /// profiles at 16 and total rows at 16,777,216 (Parquet row-group capacity).
 /// The schema is capped at 256 attributes and 64 KiB of field names. These
 /// internal ceilings apply even when a caller asks for larger limits. The
@@ -75,9 +79,12 @@ pub struct GeoParquetStreamReport {
 /// row-group buffers and retained footer metadata consume additional memory;
 /// footer storage scales with the bounded number of rows/groups.
 ///
-/// The iterator may return an error for cancellation or source failure. Errors
-/// at any point discard private staging. An existing destination is never
-/// replaced; no successful report precedes sync and no-clobber publication.
+/// The iterator may return an error for cancellation or source failure. Before
+/// publication, errors discard private staging. An existing destination is never
+/// replaced. On Unix, a directory-sync failure after publication returns
+/// [`SpatialIoError::PublishedDurabilityUnconfirmed`] with the staged byte length
+/// and checksum; the output may already be visible. Other platforms do not
+/// attempt directory synchronization here.
 ///
 /// # Errors
 /// Returns resource, geometry, schema, iterator or publication errors. Supports
@@ -170,7 +177,8 @@ pub fn write_line_strings_geoparquet(
         ));
         writer.close().map_err(|e| parquet_error(&e))?;
     }
-    let (byte_length, sha256) = publish_staged(temporary, path, parent)?;
+    let (byte_length, sha256) =
+        super::publish_staged(temporary, path, parent, false, super::sync_parent)?;
     Ok(GeoParquetStreamReport {
         path: path.to_owned(),
         feature_count: count,
@@ -210,39 +218,17 @@ fn validate_row_size(feature: &FeatureV1, max: usize) -> Result<usize, SpatialIo
         .chain(std::iter::once(feature.source_primitive_id.len()))
         .chain(feature.group_id.as_ref().map(String::len))
         .chain(feature.conversion_profile_id.as_ref().map(String::len))
-        .chain(feature.attributes.iter().map(|(name, value)| {
-            name.len().saturating_add(match value {
-                AttributeValue::Bytes(v) => v.len(),
-                AttributeValue::String(v) => v.len(),
-                _ => 8,
-            })
+        .chain(feature.attributes.iter().map(|(name, value)| match value {
+            AttributeValue::Null => 0,
+            AttributeValue::Bytes(v) => name.len().saturating_add(v.len()),
+            AttributeValue::String(v) => name.len().saturating_add(v.len()),
+            _ => name.len().saturating_add(8),
         }));
     let total = lengths.try_fold(0_usize, usize::checked_add);
     if total.is_none_or(|n| n > max) {
         return Err(limit("attribute bytes per feature", max));
     }
     total.ok_or_else(|| limit("attribute bytes per feature", max))
-}
-
-fn publish_staged(
-    mut temporary: tempfile::NamedTempFile,
-    path: &Path,
-    parent: &Path,
-) -> Result<(u64, String), SpatialIoError> {
-    temporary
-        .as_file_mut()
-        .flush()
-        .map_err(|e| publication_error(path, e))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|e| publication_error(path, e))?;
-    let attestation = attest(temporary.as_file_mut(), path)?;
-    temporary
-        .persist_noclobber(path)
-        .map_err(|e| publication_error(path, e.error))?;
-    sync_parent(parent, path)?;
-    Ok(attestation)
 }
 
 fn validate_options(options: GeoParquetStreamOptions) -> Result<(), SpatialIoError> {
