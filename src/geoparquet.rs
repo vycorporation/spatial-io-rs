@@ -67,7 +67,11 @@ pub struct WriteReport {
 /// # Errors
 ///
 /// Returns a typed error when geometry, attributes, CRS, encoding, or atomic
-/// publication fails. The destination is not reported as successful until the
+/// publication fails. On Unix, a directory-sync failure after publication
+/// returns [`SpatialIoError::PublishedDurabilityUnconfirmed`] with the published
+/// length and checksum, even though the destination may already have changed.
+/// Other platforms do not attempt directory synchronization here. The destination
+/// is not reported as successful until the
 /// complete artifact has been synced and attested.
 pub fn write_geoparquet(
     path: impl AsRef<Path>,
@@ -128,27 +132,8 @@ pub fn write_geoparquet(
             .close()
             .map_err(|error| SpatialIoError::GeoParquet(error.to_string()))?;
     }
-    temporary
-        .as_file_mut()
-        .flush()
-        .map_err(|error| publication_error(path, error))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| publication_error(path, error))?;
-    // Attest the staged inode before publishing. Reopening the destination
-    // after rename could read a different concurrent writer's artifact.
-    let (byte_length, sha256) = attest(temporary.as_file_mut(), path)?;
-    if options.overwrite {
-        temporary
-            .persist(path)
-            .map_err(|error| publication_error(path, error.error))?;
-    } else {
-        temporary
-            .persist_noclobber(path)
-            .map_err(|error| publication_error(path, error.error))?;
-    }
-    sync_parent(parent, path)?;
+    let (byte_length, sha256) =
+        publish_staged(temporary, path, parent, options.overwrite, sync_parent)?;
 
     let conversion_profile_ids = collection
         .features
@@ -864,15 +849,47 @@ fn attest(file: &mut File, path: &Path) -> Result<(u64, String), SpatialIoError>
     Ok((byte_length, hex::encode(digest.finalize())))
 }
 
+fn publish_staged(
+    mut temporary: tempfile::NamedTempFile,
+    path: &Path,
+    parent: &Path,
+    overwrite: bool,
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(u64, String), SpatialIoError> {
+    temporary
+        .as_file_mut()
+        .flush()
+        .map_err(|error| publication_error(path, error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| publication_error(path, error))?;
+    // Attest the staged inode, not a path a concurrent writer could replace.
+    let (byte_length, sha256) = attest(temporary.as_file_mut(), path)?;
+    let persisted = if overwrite {
+        temporary.persist(path)
+    } else {
+        temporary.persist_noclobber(path)
+    };
+    persisted.map_err(|error| publication_error(path, error.error))?;
+    if let Err(error) = sync(parent) {
+        return Err(SpatialIoError::PublishedDurabilityUnconfirmed {
+            path: path.to_owned(),
+            byte_length,
+            sha256,
+            message: error.to_string(),
+        });
+    }
+    Ok((byte_length, sha256))
+}
+
 #[cfg(unix)]
-fn sync_parent(parent: &Path, destination: &Path) -> Result<(), SpatialIoError> {
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| publication_error(destination, error))
+fn sync_parent(parent: &Path) -> std::io::Result<()> {
+    File::open(parent)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_parent(_parent: &Path, _destination: &Path) -> Result<(), SpatialIoError> {
+fn sync_parent(_parent: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -901,6 +918,55 @@ mod schema_boundary_tests {
                 error.contains("external schema retrieval is disabled"),
                 "{error}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_prepublication_failure_and_postpublication_sync_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("published.parquet");
+        let bytes = b"complete new artifact";
+        let stage = || {
+            let mut file = tempfile::NamedTempFile::new_in(temp.path()).unwrap();
+            file.write_all(bytes).unwrap();
+            file
+        };
+        std::fs::write(&path, b"existing").unwrap();
+        let unpublished = publish_staged(stage(), &path, temp.path(), false, |_| {
+            panic!("must not sync after no-clobber rejects an existing file");
+        });
+        assert!(matches!(
+            unpublished,
+            Err(SpatialIoError::Publication { .. })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+
+        for overwrite in [true, false] {
+            if !overwrite {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let published = publish_staged(stage(), &path, temp.path(), overwrite, |_| {
+                Err(std::io::Error::other("controlled directory-sync failure"))
+            });
+            let Err(SpatialIoError::PublishedDurabilityUnconfirmed {
+                path: published_path,
+                byte_length,
+                sha256,
+                ..
+            }) = published
+            else {
+                panic!("unexpected publication outcome: {published:?}")
+            };
+            assert_eq!(published_path, path);
+            assert_eq!(byte_length, bytes.len() as u64);
+            assert_eq!(sha256, hex::encode(Sha256::digest(bytes)));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
         }
     }
 }

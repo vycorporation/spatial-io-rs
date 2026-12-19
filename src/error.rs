@@ -81,12 +81,27 @@ pub enum SpatialIoError {
     /// `GeoParquet` construction failed.
     #[error("GeoParquet encoding failed: {0}")]
     GeoParquet(String),
-    /// Atomic artifact publication failed.
+    /// Atomic artifact publication failed before the destination changed.
     #[error("failed to publish `{path}` atomically: {message}")]
     Publication {
         /// Destination path.
         path: PathBuf,
         /// I/O failure description.
+        message: String,
+    },
+    /// The complete artifact became visible, but directory sync failed.
+    ///
+    /// This does not roll back the publication. A concurrent writer can replace
+    /// the destination again; the attestation identifies this writer's bytes.
+    #[error("published `{path}` but could not confirm directory durability: {message}")]
+    PublishedDurabilityUnconfirmed {
+        /// Destination path at publication.
+        path: PathBuf,
+        /// Length of the completed published artifact.
+        byte_length: u64,
+        /// SHA-256 of the completed published artifact.
+        sha256: String,
+        /// Directory synchronization failure.
         message: String,
     },
 }
