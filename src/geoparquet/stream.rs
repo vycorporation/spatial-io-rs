@@ -162,7 +162,7 @@ pub fn write_line_strings_geoparquet(
         }
         writer.append_key_value_metadata(KeyValue::new(
             "geo".to_owned(),
-            Some(stream_geo_metadata(&crs, bbox)?),
+            Some(build_geo_metadata(&crs, bbox, &["LineString"])?),
         ));
         writer.append_key_value_metadata(KeyValue::new(
             "spatial_io".to_owned(),
@@ -224,23 +224,6 @@ fn validate_row_size(feature: &FeatureV1, max: usize) -> Result<usize, SpatialIo
     total.ok_or_else(|| limit("attribute bytes per feature", max))
 }
 
-fn stream_geo_metadata(
-    crs: &serde_json::Value,
-    bbox: Option<[f64; 4]>,
-) -> Result<String, SpatialIoError> {
-    let mut geo: serde_json::Value = serde_json::from_str(&build_geo_metadata(
-        crs,
-        bbox.unwrap_or([0.; 4]),
-        &["LineString"],
-    )?)
-    .map_err(|e| SpatialIoError::GeoParquet(e.to_string()))?;
-    if bbox.is_none()
-        && let Some(object) = geo["columns"]["geometry"].as_object_mut()
-    {
-        object.remove("bbox");
-    }
-    Ok(geo.to_string())
-}
 fn publish_staged(
     mut temporary: tempfile::NamedTempFile,
     path: &Path,

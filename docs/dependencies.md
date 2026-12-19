@@ -72,6 +72,13 @@ or Python bindings. An explicit offline registry resolves only the bundled
 PROJJSON resource. This keeps structural CRS validation pure Rust and private
 without introducing C PROJ or any system geospatial runtime.
 
+Both writers also require a declared CRS to describe their two-dimensional
+geometry. They accept two-axis geographic, projected, and planar engineering
+systems (including supported derived and bound source systems), not a
+vertical, geocentric, compound, or three-dimensional CRS. This validates the
+metadata contract; it neither transforms coordinates nor reorders WKB axes.
+Local, pixel, and explicitly unknown coordinates still use `crs: null`.
+
 The validator is pinned to 0.47.0 to preserve the consumer's JSON numeric
 parsing policy. Later versions unconditionally enable `serde_json/float_roundtrip`
 through Cargo feature unification, changing unrelated consumer inputs and

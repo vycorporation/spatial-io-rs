@@ -100,7 +100,7 @@ pub fn write_geoparquet(
     let bbox = aggregate_bounds(&row_bounds);
     let (crs_json, crs_identity) = resolve_crs(&collection.spatial_reference.coordinate_space)?;
     let geometry_types = geometry_type_names(&geometries);
-    let geo_metadata = build_geo_metadata(&crs_json, bbox, &geometry_types)?;
+    let geo_metadata = build_geo_metadata(&crs_json, Some(bbox), &geometry_types)?;
     let spatial_metadata = build_spatial_metadata(&collection.spatial_reference)?;
     let batch = build_batch(collection, &geometries, &row_bounds)?;
 
@@ -226,11 +226,11 @@ fn validate_feature_metadata(collection: &FeatureCollectionV1) -> Result<(), Spa
 
 fn build_geo_metadata(
     crs: &serde_json::Value,
-    bbox: [f64; 4],
+    bbox: Option<[f64; 4]>,
     geometry_types: &[&str],
 ) -> Result<String, SpatialIoError> {
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, String>> = OnceLock::new();
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "version": "1.1.0",
         "primary_column": "geometry",
         "columns": {
@@ -239,7 +239,6 @@ fn build_geo_metadata(
                 "geometry_types": geometry_types,
                 "crs": crs,
                 "edges": "planar",
-                "bbox": bbox,
                 "covering": {
                     "bbox": {
                         "xmin": ["bbox", "xmin"],
@@ -251,6 +250,9 @@ fn build_geo_metadata(
             }
         }
     });
+    if let Some(bbox) = bbox {
+        value["columns"]["geometry"]["bbox"] = serde_json::json!(bbox);
+    }
     VALIDATOR
         .get_or_init(|| {
             build_schema_validator(include_str!("../schemas/geoparquet-v1.1.0.schema.json"))
@@ -302,6 +304,51 @@ fn validate_projjson(value: &serde_json::Value) -> Result<(), SpatialIoError> {
         .validate(value).map_err(|error| SpatialIoError::InvalidProjJson(error.to_string()))
 }
 
+// GeoParquet WKB in this crate represents exactly two horizontal coordinates.
+fn validate_xy_crs(crs: &serde_json::Value) -> Result<(), SpatialIoError> {
+    use serde_json::Value;
+    let kind = crs["type"].as_str().unwrap_or_default();
+    // A bound CRS describes its coordinates in the source, not target, system.
+    if kind == "BoundCRS" {
+        return validate_xy_crs(&crs["source_crs"]);
+    }
+    let cs = &crs["coordinate_system"];
+    let subtype = cs["subtype"].as_str().unwrap_or_default();
+    let spatial_system = match kind {
+        "GeographicCRS" | "GeodeticCRS" | "DerivedGeographicCRS" | "DerivedGeodeticCRS" => {
+            subtype == "ellipsoidal"
+        }
+        "ProjectedCRS" | "DerivedProjectedCRS" => subtype == "Cartesian",
+        "EngineeringCRS" | "DerivedEngineeringCRS" => matches!(subtype, "Cartesian" | "affine"),
+        _ => false,
+    };
+    let two_horizontal_axes = cs["axis"].as_array().is_some_and(|axes| {
+        axes.len() == 2
+            && axes.iter().all(|axis| {
+                axis.get("direction")
+                    .and_then(Value::as_str)
+                    .is_some_and(|direction| {
+                        !matches!(
+                            direction,
+                            "up" | "down"
+                                | "future"
+                                | "past"
+                                | "geocentricX"
+                                | "geocentricY"
+                                | "geocentricZ"
+                        )
+                    })
+            })
+    });
+    if spatial_system && two_horizontal_axes {
+        Ok(())
+    } else {
+        Err(SpatialIoError::UnsupportedCrs(format!(
+            "GeoParquet XY requires an explicit two-axis horizontal coordinate system, got {kind} ({subtype})"
+        )))
+    }
+}
+
 fn build_spatial_metadata(reference: &crate::SpatialReference) -> Result<String, SpatialIoError> {
     if let Some(affine) = reference.affine {
         // Public coefficients may have been mutated since construction.
@@ -340,6 +387,7 @@ fn resolve_crs(
             let parsed: serde_json::Value = serde_json::from_str(value)
                 .map_err(|error| SpatialIoError::InvalidProjJson(error.to_string()))?;
             validate_projjson(&parsed)?;
+            validate_xy_crs(&parsed)?;
             Ok((parsed, "projjson".to_owned()))
         }
         Crs::Epsg(code) => {
@@ -351,6 +399,7 @@ fn resolve_crs(
                 .map_err(|error| SpatialIoError::InvalidProjJson(error.to_string()))?;
             complete_projected_base_crs(&mut parsed, *code)?;
             validate_projjson(&parsed)?;
+            validate_xy_crs(&parsed)?;
             Ok((parsed, format!("EPSG:{code}")))
         }
     }

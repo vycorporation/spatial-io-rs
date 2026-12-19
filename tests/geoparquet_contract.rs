@@ -493,3 +493,93 @@ fn assert_rejected(path: &std::path::Path, collection: &FeatureCollectionV1) {
     ));
     assert!(!path.exists());
 }
+
+fn raw_geo_metadata(path: &std::path::Path) -> String {
+    let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+    reader
+        .metadata()
+        .file_metadata()
+        .key_value_metadata()
+        .unwrap()
+        .iter()
+        .find(|item| item.key == "geo")
+        .and_then(|item| item.value.clone())
+        .unwrap()
+}
+
+#[test]
+fn streaming_geo_bbox_keeps_the_collection_precision() {
+    let temp = tempfile::tempdir().unwrap();
+    let points = [
+        (1.0_f64.next_down(), -0.008_785_834_037_910_533),
+        (1.0_f64.next_up(), 0.9_f64.next_up()),
+    ];
+    let local = collection(
+        CoordinateSpace::Local {
+            unit: "m".to_owned(),
+        },
+        vec![feature("precise", line(&points).unwrap(), 7)],
+    );
+    let collection_path = temp.path().join("collection.parquet");
+    let collection_report =
+        write_geoparquet(&collection_path, &local, GeoParquetWriteOptions::default()).unwrap();
+    let expected = serde_json::to_string(&collection_report.bbox).unwrap();
+    for batch_rows in [1, 7] {
+        let stream_path = temp.path().join(format!("stream-{batch_rows}.parquet"));
+        let stream_report = spatial_io::write_line_strings_geoparquet(
+            &stream_path,
+            &local.spatial_reference,
+            &local.attribute_schema,
+            local.features.iter().cloned().map(Ok),
+            spatial_io::GeoParquetStreamOptions {
+                batch_rows,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stream_report.bbox, Some(collection_report.bbox));
+        assert!(raw_geo_metadata(&collection_path).contains(&format!("\"bbox\":{expected}")));
+        assert_eq!(
+            raw_geo_metadata(&stream_path),
+            raw_geo_metadata(&collection_path)
+        );
+    }
+}
+
+#[test]
+fn rejects_non_xy_crs_without_replacing_existing_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("out.parquet");
+    let incomplete = r#"{"type":"GeographicCRS","name":"incomplete XY","datum":{"type":"GeodeticReferenceFrame","name":"WGS 84","ellipsoid":{"name":"WGS 84","semi_major_axis":6378137,"inverse_flattening":298.257223563}}}"#;
+    let vertical = r#"{"type":"VerticalCRS","name":"Height","datum":{"type":"VerticalReferenceFrame","name":"Height datum"},"coordinate_system":{"subtype":"vertical","axis":[{"name":"Height","abbreviation":"H","direction":"up","unit":"metre"}]}}"#;
+    for crs in [
+        Crs::ProjJson(incomplete.to_owned()),
+        Crs::ProjJson(vertical.to_owned()),
+        Crs::Epsg(4978),
+        Crs::Epsg(4979),
+    ] {
+        std::fs::write(&path, b"existing output").unwrap();
+        let local = collection(
+            CoordinateSpace::Georeferenced { crs: crs.clone() },
+            vec![feature("xy", line(&[(0., 0.), (1., 1.)]).unwrap(), 7)],
+        );
+        let result = write_geoparquet(&path, &local, GeoParquetWriteOptions::default());
+        assert!(
+            matches!(result, Err(spatial_io::SpatialIoError::UnsupportedCrs(_))),
+            "{crs:?}: {result:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
+        let stream = spatial_io::write_line_strings_geoparquet(
+            &path,
+            &local.spatial_reference,
+            &local.attribute_schema,
+            local.features.into_iter().map(Ok),
+            spatial_io::GeoParquetStreamOptions::default(),
+        );
+        assert!(
+            matches!(stream, Err(spatial_io::SpatialIoError::UnsupportedCrs(_))),
+            "{crs:?}: {stream:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
+    }
+}
