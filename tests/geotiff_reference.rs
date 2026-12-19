@@ -227,3 +227,28 @@ fn normalizes_north_up_matrix_and_rejects_nonfinite_matrix_terms()
     assert!(read_geotiff_reference(&path).is_err());
     Ok(())
 }
+
+#[test]
+fn rejects_projective_raster_matrix_instead_of_dropping_terms()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let data = Array2::<u8>::zeros((2, 2));
+    let valid = [
+        2., 0.25, 0., 10., -0.5, -4., 0., 20., 0., 0., 0., 0., 0., 0., 0., 1.,
+    ];
+    for (term, value) in [(12, 0.125), (13, -0.25), (15, 2.)] {
+        let path = temp.path().join(format!("matrix-{term}.tif"));
+        let mut matrix = valid;
+        matrix[term] = value;
+        GeoTiffBuilder::new(2, 2)
+            .projected_epsg(32618)
+            .transformation_matrix(matrix)
+            .write_2d(&path, data.view())?;
+        let got = read_geotiff_reference(&path);
+        assert!(
+            matches!(got, Err(spatial_io::SpatialIoError::GeoTiff { .. })),
+            "{got:?}"
+        );
+    }
+    Ok(())
+}

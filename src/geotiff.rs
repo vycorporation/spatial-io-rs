@@ -94,6 +94,14 @@ pub fn read_geotiff_reference(path: impl AsRef<Path>) -> Result<GeoTiffReference
                 message: "non-finite ModelTransformation matrix".to_owned(),
             });
         }
+        // The raster plane fixes K = 0. Only a normalized affine homogeneous
+        // row can be represented by the six horizontal coefficients.
+        if values[12..] != [0., 0., 0., 1.] {
+            return Err(SpatialIoError::GeoTiff {
+                path: path.to_owned(),
+                message: "ModelTransformation requires an affine homogeneous row".to_owned(),
+            });
+        }
         if raster_interpretation == RasterInterpretation::PixelIsPoint {
             affine = Affine2D::new(
                 affine.origin_x - (0.5 * affine.x_scale + 0.5 * affine.x_skew),

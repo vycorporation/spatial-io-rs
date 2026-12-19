@@ -45,3 +45,22 @@ fn one_interval_copies_signed_zero_endpoint_bits() {
     assert_eq!(line.points()[0].x().to_bits(), (-0.0_f64).to_bits());
     assert_eq!(line.points()[1].y().to_bits(), (-0.0_f64).to_bits());
 }
+
+#[test]
+fn constant_axes_keep_exact_coordinates_for_every_interval() {
+    for frozen in [2.0_f64, f64::MAX, -0.0] {
+        for points in [
+            [[frozen, 0.], [frozen, 1.], [frozen, 3.], [frozen, 4.]],
+            [[frozen, 2.]; 4],
+        ] {
+            let line =
+                sample_cubic(&cubic(points), UniformSampleOptions::new(60, 61).unwrap()).unwrap();
+            for p in line.points() {
+                assert_eq!(p.x().to_bits(), frozen.to_bits());
+                if points[0][1] == points[3][1] {
+                    assert_eq!(p.y().to_bits(), points[0][1].to_bits());
+                }
+            }
+        }
+    }
+}
