@@ -434,7 +434,7 @@ fn feature(id: &str, line: LineString, class_id: u64) -> FeatureV1 {
         geometry: GeometryV1::LineString(line),
         attributes: BTreeMap::from([("class_id".to_owned(), AttributeValue::U64(class_id))]),
         group_id: Some("fixture".to_owned()),
-        conversion_profile_id: Some("recursive_convex_hull_bound_v1".to_owned()),
+        conversion_profile_id: Some("recursive_convex_hull_bound_v2".to_owned()),
         conversion_tolerance: Some(0.25),
     }
 }

@@ -37,6 +37,10 @@ cargo test --all-features --test interoperability_fixtures
 git diff -- fixtures/interoperability
 ```
 
+Generate into a fresh directory, verify the complete manifest and all artifacts,
+then copy the verified fixture set. Each output is staged separately; updating
+an existing set in place is not an atomic multi-file transaction.
+
 The contract test independently parses GeoParquet metadata, Arrow schema, WKB
 geometry and polygon ring/component counts, and verifies the manifest
 attestations. External validation commands and observed tool behavior are

@@ -2,6 +2,7 @@
 mod enabled {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::io::Write;
     use std::path::{Path, PathBuf};
 
     use serde::Serialize;
@@ -363,7 +364,11 @@ mod enabled {
         };
         let mut bytes = serde_json::to_vec_pretty(&manifest)?;
         bytes.push(b'\n');
-        fs::write(output.join("manifest.json"), bytes)?;
+        let mut staged = tempfile::NamedTempFile::new_in(output)?;
+        staged.write_all(&bytes)?;
+        staged.flush()?;
+        staged.as_file().sync_all()?;
+        staged.persist(output.join("manifest.json"))?;
         Ok(())
     }
 }

@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use arrow_array::{Array, BinaryArray};
+use arrow_array::{Array, BinaryArray, BooleanArray, Float64Array, StringArray, UInt64Array};
 use geoparquet::metadata::GeoParquetMetadata;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -85,6 +85,16 @@ fn verify_fixture(path: &Path, fixture: &FixtureRecord) -> Result<(), Box<dyn st
 
     let file_reader = SerializedFileReader::new(File::open(path)?)?;
     verify_spatial_reference(&file_reader, fixture)?;
+    let raw = file_reader
+        .metadata()
+        .file_metadata()
+        .key_value_metadata()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.key == "geo")
+        .and_then(|entry| entry.value.as_deref())
+        .unwrap();
+    let footer: serde_json::Value = serde_json::from_str(raw)?;
     let geo = GeoParquetMetadata::from_parquet_meta(file_reader.metadata().file_metadata())
         .expect("GeoParquet metadata present")?;
     assert_eq!(geo.version, "1.1.0");
@@ -97,7 +107,10 @@ fn verify_fixture(path: &Path, fixture: &FixtureRecord) -> Result<(), Box<dyn st
     );
     assert_eq!(column["bbox"], serde_json::json!(fixture.bbox));
     match fixture.expected_crs.as_deref() {
-        None => assert_eq!(column["crs"], serde_json::Value::Null),
+        None => assert_eq!(
+            footer["columns"]["geometry"].get("crs"),
+            Some(&serde_json::Value::Null)
+        ),
         Some("EPSG:32618") => {
             assert_eq!(column["crs"]["id"]["authority"], "EPSG");
             assert_eq!(column["crs"]["id"]["code"], 32_618);
@@ -123,6 +136,7 @@ fn verify_fixture(path: &Path, fixture: &FixtureRecord) -> Result<(), Box<dyn st
     ] {
         batch.schema().field_with_name(required)?;
     }
+    verify_scalars(&batch, fixture);
     let geometry = batch
         .column_by_name("geometry")
         .expect("geometry column")
@@ -153,6 +167,30 @@ fn verify_fixture(path: &Path, fixture: &FixtureRecord) -> Result<(), Box<dyn st
         "pixel_top_left_y_down_corner" | "local_millimetre" | "georeferenced"
     ));
     Ok(())
+}
+
+fn verify_scalars(batch: &arrow_array::RecordBatch, fixture: &FixtureRecord) {
+    let expected: &[(&str, u64, Option<f64>)] = match fixture.file.as_str() {
+        "pixel.parquet" => &[("pixel-0", 1, Some(0.9)), ("pixel-1", 2, None)],
+        "local.parquet" => &[("local-0", 1, Some(0.75)), ("local-1", 2, None)],
+        "epsg-32618.parquet" => &[("utm-0", 1, Some(0.95)), ("utm-1", 2, None)],
+        "polygon.parquet" => &[("polygon-0", 3, Some(1.0))],
+        "multipolygon.parquet" => &[("multipolygon-0", 4, Some(1.0))],
+        other => panic!("Unexpected fixture {other}"),
+    };
+    let array = |name| batch.column_by_name(name).unwrap().as_any();
+    let ids = array("feature_id").downcast_ref::<StringArray>().unwrap();
+    let classes = array("class_id").downcast_ref::<UInt64Array>().unwrap();
+    let labels = array("label").downcast_ref::<StringArray>().unwrap();
+    let scores = array("score").downcast_ref::<Float64Array>().unwrap();
+    let visible = array("visible").downcast_ref::<BooleanArray>().unwrap();
+    for (index, &(id, class, score)) in expected.iter().enumerate() {
+        assert_eq!(ids.value(index), id);
+        assert_eq!(classes.value(index), class);
+        assert_eq!(labels.value(index), format!("class-{class}"));
+        assert_eq!(scores.is_valid(index).then(|| scores.value(index)), score);
+        assert!(visible.value(index));
+    }
 }
 
 fn little_endian_u32(bytes: &[u8], offset: usize) -> u32 {

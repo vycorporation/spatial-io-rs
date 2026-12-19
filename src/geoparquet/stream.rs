@@ -25,9 +25,12 @@ pub struct GeoParquetStreamOptions {
     pub batch_rows: usize,
     /// Maximum number of rows admitted in this artifact.
     pub max_features: u64,
-    /// Maximum vertices admitted in a single `LineString`.
+    /// Maximum vertices admitted in a single `LineString`, subject to the
+    /// smaller limit implied by the encoded row budget.
     pub max_vertices_per_feature: usize,
-    /// Maximum total UTF-8/binary attribute and identity bytes per row.
+    /// Maximum logical bytes per row for identities and non-null attributes:
+    /// UTF-8 identity and attribute names, string/binary payload lengths, and
+    /// eight bytes per fixed scalar. Omitted and explicit nulls cost zero.
     pub max_attribute_bytes_per_feature: usize,
 }
 impl Default for GeoParquetStreamOptions {
@@ -35,7 +38,7 @@ impl Default for GeoParquetStreamOptions {
         Self {
             batch_rows: 256,
             max_features: 10_000_000,
-            max_vertices_per_feature: 65_537,
+            max_vertices_per_feature: 65_535,
             max_attribute_bytes_per_feature: 1_048_576,
         }
     }
@@ -66,7 +69,9 @@ pub struct GeoParquetStreamReport {
 /// batch plus Parquet buffers is retained. Callers must bound creation of each
 /// input feature too; iterator-owned source storage is outside this writer.
 /// Empty input produces a typed zero-row file with no aggregate bbox.
-/// The writer also caps encoded rows at 1 MiB, conversion batches at 64 MiB,
+/// The writer also caps estimated encoded rows at 1 MiB (9 byte WKB header,
+/// 16 bytes per XY vertex, logical identity/attribute bytes, and 16 bytes per
+/// declared attribute field), conversion batches at 64 MiB,
 /// profiles at 16 and total rows at 16,777,216 (Parquet row-group capacity).
 /// The schema is capped at 256 attributes and 64 KiB of field names. These
 /// internal ceilings apply even when a caller asks for larger limits. The
@@ -213,12 +218,11 @@ fn validate_row_size(feature: &FeatureV1, max: usize) -> Result<usize, SpatialIo
         .chain(std::iter::once(feature.source_primitive_id.len()))
         .chain(feature.group_id.as_ref().map(String::len))
         .chain(feature.conversion_profile_id.as_ref().map(String::len))
-        .chain(feature.attributes.iter().map(|(name, value)| {
-            name.len().saturating_add(match value {
-                AttributeValue::Bytes(v) => v.len(),
-                AttributeValue::String(v) => v.len(),
-                _ => 8,
-            })
+        .chain(feature.attributes.iter().map(|(name, value)| match value {
+            AttributeValue::Null => 0,
+            AttributeValue::Bytes(v) => name.len().saturating_add(v.len()),
+            AttributeValue::String(v) => name.len().saturating_add(v.len()),
+            _ => name.len().saturating_add(8),
         }));
     let total = lengths.try_fold(0_usize, usize::checked_add);
     if total.is_none_or(|n| n > max) {
