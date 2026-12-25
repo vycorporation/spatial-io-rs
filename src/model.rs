@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Crate-owned geometry, feature, and attribute contracts.
 
 use std::collections::BTreeMap;

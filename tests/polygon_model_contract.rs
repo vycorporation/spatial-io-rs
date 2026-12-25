@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Exercises explicit shell, hole and multipart rules at exact boundary contacts.
+
 use spatial_io::{
     LineString, LinearRing, MultiPolygon, Point2, Polygon, RingWinding, SpatialIoError,
 };

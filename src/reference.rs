@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Coordinate-space, affine, and CRS contracts.
 
 use serde::{Deserialize, Serialize};

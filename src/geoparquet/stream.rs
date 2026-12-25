@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Bounded iterator writer for independent `LineString` values.
 use super::{
     bounds, build_batch, build_geo_metadata, build_spatial_metadata, publication_error,

@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Optional `GeoTIFF` spatial-reference input.
 
 use std::path::{Path, PathBuf};

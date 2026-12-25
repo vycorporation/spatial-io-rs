@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Deterministic tolerance-bounded cubic flattening.
 
 use crate::{CubicBezier, CubicPath, LineString, Point2, SpatialIoError};

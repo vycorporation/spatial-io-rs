@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Primitive-neutral spatial conversion and geospatial artifact I/O.
 //!
 //! The dependency-light core owns geometry, coordinate-reference, and cubic

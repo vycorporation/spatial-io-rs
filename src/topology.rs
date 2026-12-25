@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Explicit polygon topology contracts.
 
 use crate::numeric::{ExactPoint, exact_orientation};

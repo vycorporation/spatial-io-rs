@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Checks core value construction, deserialization and affine invariants.
+
 #![allow(clippy::float_cmp)]
 
 use spatial_io::{Affine2D, Crs, PixelAnchor, Point2};

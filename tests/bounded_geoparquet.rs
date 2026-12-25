@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Checks iterator pull order, row budgets, nullable fields and deterministic chunking.
+
 #![cfg(feature = "geoparquet")]
 use arrow_array::{Array, Float64Array, Int64Array};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;

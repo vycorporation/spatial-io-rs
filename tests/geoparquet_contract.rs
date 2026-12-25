@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Reads back WKB and metadata and checks that failed writes preserve prior output.
+
 #![cfg(feature = "geoparquet")]
 #![allow(clippy::float_cmp)]
 

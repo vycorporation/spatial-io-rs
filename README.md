@@ -1,3 +1,6 @@
+<!-- Audit model: ChatGPT (GPT-6.3 Astra, Max) -->
+<!-- Audit date: 2026-12-25 -->
+
 # spatial-io
 
 `spatial-io` is a reusable Rust library for turning typed spatial primitives into portable linework and topology-validated polygonal artifacts.

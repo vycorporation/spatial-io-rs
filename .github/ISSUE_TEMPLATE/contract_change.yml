@@ -1,3 +1,6 @@
+# Audit model: ChatGPT (GPT-6.3 Astra, Max)
+# Audit date: 2026-12-25
+
 name: Contract change
 description: Propose a new primitive, CRS behavior, format, or output-affecting change.
 title: "[Contract]: "

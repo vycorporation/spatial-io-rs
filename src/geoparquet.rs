@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Optional `GeoParquet` 1.1 WKB writer.
 mod stream;
 pub use stream::{GeoParquetStreamOptions, GeoParquetStreamReport, write_line_strings_geoparquet};

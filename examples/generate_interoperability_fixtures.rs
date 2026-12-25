@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Builds the synthetic matrix in an empty directory, publishing its manifest last.
+
 #[cfg(feature = "geoparquet")]
 mod enabled {
     use std::collections::BTreeMap;

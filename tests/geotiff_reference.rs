@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Exercises reference extraction with real image directories, raster anchors and malformed tags.
+
 #![cfg(feature = "geotiff")]
 #![allow(clippy::float_cmp)]
 

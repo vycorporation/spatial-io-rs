@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Verifies the committed matrix against its byte receipts and decoded geometries.
+
 #![cfg(feature = "geoparquet")]
 #![allow(clippy::float_cmp)]
 
