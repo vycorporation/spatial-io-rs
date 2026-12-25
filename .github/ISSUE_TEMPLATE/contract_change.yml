@@ -1,7 +1,7 @@
 name: Contract change
 description: Propose a new primitive, CRS behavior, format, or output-affecting change.
 title: "[Contract]: "
-labels: ["contract"]
+labels: ["enhancement"]
 body:
   - type: textarea
     id: need

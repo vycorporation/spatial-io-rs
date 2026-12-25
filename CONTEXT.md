@@ -14,8 +14,7 @@ does not make raster pixels part of the geometry API.
 ## Vocabulary
 
 - **Source primitive**: exact producer-owned geometry, such as a cubic Bézier.
-- **Derived linework**: portable vertices created through a named conversion
-  profile and effective tolerance.
+- **Derived linework** carries a named conversion profile and, for adaptive flattening, a certified input-space tolerance.
 - **Pixel anchor**: whether integer geometry coordinates denote grid corners
   or pixel centers.
 - **Raster interpretation**: GeoTIFF `PixelIsArea` or `PixelIsPoint` metadata.
@@ -29,8 +28,7 @@ does not make raster pixels part of the geometry API.
 
 `vectorizer-rs` owns raster decoding and compute, contour tracing, cubic
 fitting, geometry audits, canonical curve rows, manifests, and previews.
-Its future adapter may flatten audited cubics and use source GeoTIFF metadata
-through this crate without changing those artifacts.
+A consumer can choose a conversion profile, reference and pixel anchor without changing source artifacts.
 
 Rerun owns graph and chunk storage, project intent, UI commands, viewer
 selection, interaction, and GPU rendering.
@@ -56,5 +54,4 @@ resolution.
 
 Automatic polygonization, reprojection, raster warping, remote COG range access,
 automatic raster-band interpretation, GeoParquet reading, GeoJSON, broader
-QGIS/DuckDB/Sedona validation, and consumer runtime adapters require separate
-issues and evidence.
+QGIS/DuckDB/Sedona validation, and additional consumer runtime adapters require separate issues and evidence.

@@ -15,6 +15,8 @@ The GeoParquet writer emits attribute columns in declaration order. It rejects
 duplicate or reserved declarations, undeclared feature attributes, non-null
 values of the wrong type, and null or absent values in non-nullable fields.
 It emits a declared nullable column even when every feature value is null.
+The bounded writer checks the full schema before asking for another row.
+An explicit null is valid only for a declared nullable field and has the same logical byte cost as omission.
 
 For example, the `vectorizer-rs` fixed fitter intentionally has no deviation
 guarantee, so every value in its nullable source column is null:
