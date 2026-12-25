@@ -71,8 +71,10 @@ impl Crs {
     }
 
     /// Requires a JSON object with unique member names at every level.
-    /// Keys are compared after JSON escape decoding. The original text is
-    /// retained for provenance.
+    /// Keys are compared after JSON escape decoding. The two reserved
+    /// `serde_json` member names for numbers and raw JSON are rejected because
+    /// optional parser features can reinterpret the enclosing object.
+    /// The original text is retained for provenance.
     /// The `GeoParquet` writer separately validates the complete CRS against
     /// the bundled PROJJSON schema, including nested fields.
     ///
@@ -93,6 +95,7 @@ impl Crs {
 pub(crate) fn parse_projjson(text: &str) -> Result<serde_json::Value, SpatialIoError> {
     let invalid = |error: serde_json::Error| SpatialIoError::InvalidProjJson(error.to_string());
     serde_json::from_str::<UniqueKeys>(text).map_err(invalid)?;
+    reject_reserved_members(text).map_err(invalid)?;
     let value: serde_json::Value = serde_json::from_str(text).map_err(invalid)?;
     if !value.is_object() {
         return Err(SpatialIoError::InvalidProjJson(
@@ -100,6 +103,30 @@ pub(crate) fn parse_projjson(text: &str) -> Result<serde_json::Value, SpatialIoE
         ));
     }
     Ok(value)
+}
+
+// With arbitrary_precision, even a real decimal can reach visit_map as a
+// synthetic Number object. Check actual strings in the validated input before
+// building a Value. Only a member name is followed by a colon. Let serde_json
+// consume each entire string, including escapes and embedded quotes.
+fn reject_reserved_members(mut text: &str) -> Result<(), serde_json::Error> {
+    use serde::de::Error;
+
+    while let Some(start) = text.find('"') {
+        let mut strings = serde_json::Deserializer::from_str(&text[start..]).into_iter::<String>();
+        let name = strings
+            .next()
+            .ok_or_else(|| serde_json::Error::custom("missing JSON string"))??;
+        text = &text[start + strings.byte_offset()..];
+        if matches!(
+            name.as_str(),
+            "$serde_json::private::Number" | "$serde_json::private::RawValue"
+        ) && text.trim_start().starts_with(':')
+        {
+            return Err(serde_json::Error::custom("reserved PROJJSON member"));
+        }
+    }
+    Ok(())
 }
 
 struct UniqueKeys;

@@ -122,3 +122,20 @@ fn projjson_requires_unique_decoded_keys_in_each_object() {
     let text = r#"{"axis":[{"id":1},{"id":2}],"other":[true,null,-1,1.25]}"#;
     assert_eq!(Crs::projjson(text).unwrap(), Crs::ProjJson(text.to_owned()));
 }
+
+#[test]
+fn projjson_distinguishes_reserved_keys_from_values() {
+    for text in [
+        r#"{"$serde_json::private::RawValue":"{}"}"#,
+        r#"{"axis":[{"\u0024serde_json::private::Raw\u0056alue" : "{}"}]}"#,
+        r#"{"value":{"$serde_json::private::Number":"123"}}"#,
+        r#"{"value":{"\u0024serde_json::private::Numb\u0065r":"123"}}"#,
+    ] {
+        assert!(matches!(
+            Crs::projjson(text),
+            Err(spatial_io::SpatialIoError::InvalidProjJson(_))
+        ));
+    }
+    let text = r#"{"name":"$serde_json::private::Number","remarks":"\"$serde_json::private::RawValue\":","values":[1.25,-3e-12,123456789012345678901234567890]}"#;
+    assert_eq!(Crs::projjson(text).unwrap(), Crs::ProjJson(text.to_owned()));
+}
