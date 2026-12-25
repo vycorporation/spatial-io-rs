@@ -96,7 +96,8 @@ Exhausting the budget returns `ResourceLimit` without a partial result or a rela
 - The base raster and reference must share a TIFF image directory.
   Supply either a finite 4 × 4 matrix or a three-value scale with complete tiepoint tuples.
   All tiepoints must yield exactly the same corner origin.
-  Duplicate GeoKeys and mixed transform representations are rejected.
+  Repeated georeferencing tags, duplicate GeoKeys and mixed transform representations are rejected.
+  Multiple consistent control points belong in one tiepoint tag.
 - Finite affine invertibility uses the exact determinant sign, independently of coefficient units.
   Non-finite transformed coordinates still fail.
 - Unknown, pixel, and local GeoParquet coordinates emit explicit `"crs": null` to avoid implying OGC:CRS84.
@@ -105,6 +106,8 @@ Exhausting the budget returns `ResourceLimit` without a partial result or a rela
   Geometry is already in the declared coordinate space.
 - CRS and GeoParquet metadata are schema-validated offline before publication.
   Caller PROJJSON must have unique member names in every object, including after escape decoding.
+  The names `$serde_json::private::Number` and `$serde_json::private::RawValue` are reserved because optional JSON features can reinterpret an object with either key.
+  These strings remain valid as values.
 - Cubic profile `recursive_convex_hull_bound_v2` uses exact subdivision and distance predicates against rounded output chords.
   It fails with a typed precision error when endpoint rounding exceeds the requested tolerance.
 - EPSG identities resolve to PROJJSON for GeoParquet metadata.
