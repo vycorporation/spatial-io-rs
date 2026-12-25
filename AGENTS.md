@@ -1,8 +1,11 @@
+<!-- Audit model: ChatGPT (GPT-6.3 Astra, Max) -->
+<!-- Audit date: 2026-12-25 -->
+
 # AGENTS.md - vycorporation/spatial-io-rs
 
 ## Latest audit
 
-2026-12-19 UTC | [Repository audit](https://github.com/vycorporation/spatial-io-rs/pull/26) of [`33df7059`](https://github.com/vycorporation/spatial-io-rs/commit/33df705958748c81932a577bad2a24e54220c738) | Audit model: Astra 6.3 High | Remediation: merged ([#27](https://github.com/vycorporation/spatial-io-rs/pull/27), [#28](https://github.com/vycorporation/spatial-io-rs/pull/28), [#29](https://github.com/vycorporation/spatial-io-rs/pull/29)); fix model: not recorded.
+2026-12-25 UTC | [Full repository audit at `aee92698`](https://github.com/vycorporation/spatial-io-rs/commit/aee926984642b9f4bc6332ac905f2b14285a7fa0) | Audit: ChatGPT (GPT-6.3 Astra, Max) | Remediation: fixes pending independent review and combined downstream validation | [Audit report](docs/audits/2026-12-25-aee92698.md)
 
 Read this file before changing geometry, coordinate, CRS, GeoTIFF, GeoParquet,
 or publication behavior.
