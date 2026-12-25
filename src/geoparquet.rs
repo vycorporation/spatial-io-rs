@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AttributeType, AttributeValue, CoordinateSpace, Crs, FeatureCollectionV1, GeometryV1,
-    LineString, LinearRing, MultiPolygon, Polygon, SpatialIoError,
+    AttributeFieldV1, AttributeType, AttributeValue, CoordinateSpace, Crs, FeatureCollectionV1,
+    FeatureV1, GeometryV1, LineString, LinearRing, MultiPolygon, Polygon, SpatialIoError,
 };
 
 const RESERVED_COLUMNS: [&str; 7] = [
@@ -85,7 +85,10 @@ pub fn write_geoparquet(
             "GeoParquet output requires at least one feature".to_owned(),
         ));
     }
-    validate_feature_metadata(collection)?;
+    let declared = validate_schema(&collection.attribute_schema)?;
+    for feature in &collection.features {
+        validate_feature_metadata(feature, &collection.attribute_schema, &declared)?;
+    }
     let geometries = collection
         .features
         .iter()
@@ -159,9 +162,9 @@ pub fn write_geoparquet(
     })
 }
 
-fn validate_feature_metadata(collection: &FeatureCollectionV1) -> Result<(), SpatialIoError> {
+fn validate_schema(fields: &[AttributeFieldV1]) -> Result<BTreeSet<&str>, SpatialIoError> {
     let mut declared = BTreeSet::new();
-    for field in &collection.attribute_schema {
+    for field in fields {
         if field.name.is_empty()
             || RESERVED_COLUMNS.contains(&field.name.as_str())
             || !declared.insert(field.name.as_str())
@@ -171,41 +174,36 @@ fn validate_feature_metadata(collection: &FeatureCollectionV1) -> Result<(), Spa
             });
         }
     }
-    for feature in &collection.features {
-        if let Some(tolerance) = feature.conversion_tolerance
-            && (!tolerance.is_finite() || tolerance <= 0.0)
-        {
-            return Err(SpatialIoError::InvalidTolerance(tolerance));
+    Ok(declared)
+}
+
+fn validate_feature_metadata(
+    feature: &FeatureV1,
+    fields: &[AttributeFieldV1],
+    declared: &BTreeSet<&str>,
+) -> Result<(), SpatialIoError> {
+    if let Some(tolerance) = feature.conversion_tolerance
+        && (!tolerance.is_finite() || tolerance <= 0.0)
+    {
+        return Err(SpatialIoError::InvalidTolerance(tolerance));
+    }
+    for (name, value) in &feature.attributes {
+        if !declared.contains(name.as_str()) {
+            return Err(SpatialIoError::IncompatibleAttribute { name: name.clone() });
         }
-        for (name, value) in &feature.attributes {
-            if !declared.contains(name.as_str()) {
-                return Err(SpatialIoError::IncompatibleAttribute { name: name.clone() });
-            }
-            if matches!(value, AttributeValue::F64(value) if !value.is_finite()) {
-                return Err(SpatialIoError::NonFinite {
-                    field: "attribute",
-                    value: match value {
-                        AttributeValue::F64(value) => *value,
-                        _ => unreachable!(),
-                    },
-                });
-            }
+        if let AttributeValue::F64(value) = value {
+            crate::model::validate_finite("attribute", *value)?;
         }
-        for field in &collection.attribute_schema {
-            match feature.attributes.get(&field.name) {
-                None | Some(AttributeValue::Null) if field.nullable => {}
-                None | Some(AttributeValue::Null) => {
-                    return Err(SpatialIoError::IncompatibleAttribute {
-                        name: field.name.clone(),
-                    });
-                }
-                Some(value) if attribute_type(value) == Some(field.value_type) => {}
-                Some(_) => {
-                    return Err(SpatialIoError::IncompatibleAttribute {
-                        name: field.name.clone(),
-                    });
-                }
-            }
+    }
+    for field in fields {
+        let valid = match feature.attributes.get(&field.name) {
+            None | Some(AttributeValue::Null) => field.nullable,
+            Some(value) => attribute_type(value) == Some(field.value_type),
+        };
+        if !valid {
+            return Err(SpatialIoError::IncompatibleAttribute {
+                name: field.name.clone(),
+            });
         }
     }
     Ok(())
@@ -371,8 +369,7 @@ fn resolve_crs(
     match crs {
         Crs::Unknown => Ok((serde_json::Value::Null, "unknown:null".to_owned())),
         Crs::ProjJson(value) => {
-            let parsed: serde_json::Value = serde_json::from_str(value)
-                .map_err(|error| SpatialIoError::InvalidProjJson(error.to_string()))?;
+            let parsed = crate::reference::parse_projjson(value)?;
             validate_projjson(&parsed)?;
             validate_xy_crs(&parsed)?;
             Ok((parsed, "projjson".to_owned()))

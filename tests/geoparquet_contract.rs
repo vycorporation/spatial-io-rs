@@ -583,3 +583,37 @@ fn rejects_non_xy_crs_without_replacing_existing_output() {
         assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
     }
 }
+
+#[test]
+fn conflicting_projjson_keys_cannot_split_footers() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("ambiguous.parquet");
+    let base = epsg_utils::epsg_to_projjson(4326).unwrap();
+    let duplicate = base.replacen('{', r#"{"type":"VerticalCRS","#, 1);
+    let input = collection(
+        CoordinateSpace::Georeferenced {
+            crs: Crs::ProjJson(duplicate),
+        },
+        vec![feature("xy", line(&[(0., 0.), (1., 1.)]).unwrap(), 7)],
+    );
+    std::fs::write(&path, b"preserve me").unwrap();
+    let result = write_geoparquet(&path, &input, GeoParquetWriteOptions { overwrite: true });
+    assert!(
+        matches!(result, Err(spatial_io::SpatialIoError::InvalidProjJson(_))),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"preserve me");
+    let stream_path = temp.path().join("stream.parquet");
+    let streamed = spatial_io::write_line_strings_geoparquet(
+        &stream_path,
+        &input.spatial_reference,
+        &input.attribute_schema,
+        input.features.into_iter().map(Ok),
+        spatial_io::GeoParquetStreamOptions::default(),
+    );
+    assert!(matches!(
+        streamed,
+        Err(spatial_io::SpatialIoError::InvalidProjJson(_))
+    ));
+    assert!(!stream_path.exists());
+}

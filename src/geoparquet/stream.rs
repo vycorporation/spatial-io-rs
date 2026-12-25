@@ -1,7 +1,7 @@
 //! Bounded iterator writer for independent `LineString` values.
 use super::{
     bounds, build_batch, build_geo_metadata, build_spatial_metadata, publication_error,
-    resolve_crs, validate_feature_metadata,
+    resolve_crs, validate_feature_metadata, validate_schema,
 };
 use crate::{AttributeFieldV1, FeatureV1, SpatialReference};
 use crate::{AttributeValue, FeatureCollectionV1, GeometryV1, SpatialIoError};
@@ -68,6 +68,8 @@ pub struct GeoParquetStreamReport {
 /// Physical row groups use a fixed 512-row limit. At most one caller-sized
 /// batch plus Parquet buffers is retained. Callers must bound creation of each
 /// input feature too; iterator-owned source storage is outside this writer.
+/// Each row is checked against the schema before buffering or polling again.
+/// Explicit nullable nulls are dropped after validation and encoded as missing.
 /// Empty input produces a typed zero-row file with no aggregate bbox.
 /// The writer also caps estimated encoded rows at 1 MiB (9 byte WKB header,
 /// 16 bytes per XY vertex, logical identity/attribute bytes, and 16 bytes per
@@ -104,7 +106,7 @@ pub fn write_line_strings_geoparquet(
         attribute_schema: attribute_schema.to_vec(),
         features: Vec::new(),
     };
-    validate_feature_metadata(&collection)?;
+    let declared = validate_schema(attribute_schema)?;
     let schema = build_batch(&collection, &[], &[])?.schema();
     let (crs, crs_identity) = resolve_crs(&reference.coordinate_space)?;
     let spatial_metadata = build_spatial_metadata(reference)?;
@@ -127,13 +129,19 @@ pub fn write_line_strings_geoparquet(
         let mut writer = ArrowWriter::try_new(temporary.as_file_mut(), schema, Some(properties))
             .map_err(|e| parquet_error(&e))?;
         for feature in features {
-            let feature = feature?;
+            let mut feature = feature?;
             if count == options.max_features {
                 return Err(limit(
                     "features",
                     usize::try_from(options.max_features).unwrap_or(usize::MAX),
                 ));
             }
+            // Null values cost zero logical bytes. Validate names first so a
+            // source cannot accumulate undeclared keys in a pending batch.
+            validate_feature_metadata(&feature, attribute_schema, &declared)?;
+            feature
+                .attributes
+                .retain(|_, value| !matches!(value, AttributeValue::Null));
             let row_bytes = feature_bytes(&feature, options, attribute_schema.len())?;
             if buffered_bytes + row_bytes > 67_108_864 {
                 write_batch(&mut writer, &collection)?;
@@ -199,7 +207,6 @@ fn write_batch(
     writer: &mut ArrowWriter<&mut File>,
     collection: &FeatureCollectionV1,
 ) -> Result<(), SpatialIoError> {
-    validate_feature_metadata(collection)?;
     let geometries = collection
         .features
         .iter()

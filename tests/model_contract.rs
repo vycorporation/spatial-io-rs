@@ -102,3 +102,18 @@ fn mutated_affines_fail_before_transforming() {
             .is_err()
     );
 }
+
+#[test]
+fn projjson_requires_unique_decoded_keys_in_each_object() {
+    for text in [
+        r#"{"type":"VerticalCRS","type":"GeographicCRS"}"#,
+        r#"{"axis":[{"direction":"up","direc\u0074ion":"east"}]}"#,
+    ] {
+        assert!(matches!(
+            Crs::projjson(text),
+            Err(spatial_io::SpatialIoError::InvalidProjJson(_))
+        ));
+    }
+    let text = r#"{"axis":[{"id":1},{"id":2}],"other":[true,null,-1,1.25]}"#;
+    assert_eq!(Crs::projjson(text).unwrap(), Crs::ProjJson(text.to_owned()));
+}
