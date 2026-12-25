@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use geotiff_core::geokeys;
 use geotiff_core::tags::{
-    TAG_GEO_KEY_DIRECTORY, TAG_MODEL_PIXEL_SCALE, TAG_MODEL_TIEPOINT, TAG_MODEL_TRANSFORMATION,
+    TAG_GEO_ASCII_PARAMS, TAG_GEO_DOUBLE_PARAMS, TAG_GEO_KEY_DIRECTORY, TAG_MODEL_PIXEL_SCALE,
+    TAG_MODEL_TIEPOINT, TAG_MODEL_TRANSFORMATION,
 };
 use geotiff_reader::crs::{CrsKind, ModelType, RasterType};
 
@@ -39,6 +40,7 @@ pub struct GeoTiffReference {
 /// Reads only spatial-reference and basic raster metadata from a local `GeoTIFF`.
 ///
 /// The reference and base raster must come from the same image directory.
+/// Each georeferencing tag may occur only once in that directory.
 /// Scale and tiepoint records must agree on one corner-normalized origin.
 /// A matrix is an alternative to this pair, never a silent override.
 ///
@@ -53,6 +55,7 @@ pub fn read_geotiff_reference(path: impl AsRef<Path>) -> Result<GeoTiffReference
             path: path.to_owned(),
             message: error.to_string(),
         })?;
+    validate_reference_directory(&file, path)?;
     let transform = file.transform().ok_or(SpatialIoError::MissingAffine)?;
     let affine = Affine2D::new(
         transform.origin_x,
@@ -125,12 +128,10 @@ fn validate_keys(path: &Path, directory: &[u16]) -> Result<(), SpatialIoError> {
     Ok(())
 }
 
-fn validate_affine_source(
+fn validate_reference_directory(
     file: &geotiff_reader::GeoTiffFile,
     path: &Path,
-    affine: Affine2D,
-    raster: RasterInterpretation,
-) -> Result<Affine2D, SpatialIoError> {
+) -> Result<(), SpatialIoError> {
     // The pinned reader uses the first directory with GeoKeys, but can take
     // dimensions and bands from a later, full-resolution directory.
     let (index, ifd) = file
@@ -146,12 +147,41 @@ fn validate_affine_source(
             "reference and base raster belong to different image directories",
         ));
     }
+    // The reader sorts tags by code. A single lookup can select either
+    // duplicate, even when the two records describe different coordinates.
+    for pair in ifd.tags().windows(2) {
+        let code = pair[0].code;
+        if code == pair[1].code
+            && matches!(
+                code,
+                TAG_GEO_KEY_DIRECTORY
+                    | TAG_GEO_DOUBLE_PARAMS
+                    | TAG_GEO_ASCII_PARAMS
+                    | TAG_MODEL_PIXEL_SCALE
+                    | TAG_MODEL_TIEPOINT
+                    | TAG_MODEL_TRANSFORMATION
+            )
+        {
+            return Err(invalid_tag(
+                path,
+                &format!("duplicate georeferencing tag {code}"),
+            ));
+        }
+    }
     let keys = ifd
         .tag(TAG_GEO_KEY_DIRECTORY)
         .and_then(|tag| tag.value.as_u16_slice())
         .ok_or_else(|| invalid_tag(path, "invalid GeoKey directory type"))?;
-    validate_keys(path, keys)?;
+    validate_keys(path, keys)
+}
 
+fn validate_affine_source(
+    file: &geotiff_reader::GeoTiffFile,
+    path: &Path,
+    affine: Affine2D,
+    raster: RasterInterpretation,
+) -> Result<Affine2D, SpatialIoError> {
+    let ifd = &file.tiff().ifds()[file.base_ifd_index()];
     // Check raw lengths before trusting the fixed-size prefixes decoded by
     // geotiff-reader. Model coordinates are TIFF DOUBLEs (type code 12).
     let metadata = file.metadata();

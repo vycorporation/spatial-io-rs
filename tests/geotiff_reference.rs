@@ -331,6 +331,76 @@ fn classic_entry(bytes: &[u8], tag: u16) -> usize {
         .unwrap()
 }
 
+// Append a replacement IFD with one more out-of-line tag. Keep the original
+// offsets intact and relocate only the extra tag's data from the other TIFF.
+fn repeat_tag(original: &[u8], other: &[u8], tag: u16) -> Vec<u8> {
+    let ifd = u32::from_le_bytes(original[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(original[ifd..ifd + 2].try_into().unwrap());
+    let pos = classic_entry(original, tag);
+    let extra = classic_entry(other, tag);
+    let offset = u32::from_le_bytes(other[extra + 8..extra + 12].try_into().unwrap());
+    let mut bytes = original.to_vec();
+    let relocated = u32::try_from(bytes.len()).unwrap() + offset;
+    bytes.extend_from_slice(other);
+    let start = u32::try_from(bytes.len()).unwrap();
+    bytes[4..8].copy_from_slice(&start.to_le_bytes());
+    bytes.extend((count + 1).to_le_bytes());
+    bytes.extend_from_slice(&original[ifd + 2..pos]);
+    bytes.extend_from_slice(&other[extra..extra + 8]);
+    bytes.extend(relocated.to_le_bytes());
+    bytes.extend_from_slice(&original[pos..ifd + 2 + 12 * usize::from(count)]);
+    bytes.extend(0_u32.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn rejects_repeated_georeferencing_tags_in_either_order() -> Result<(), Box<dyn std::error::Error>>
+{
+    use geotiff_writer::GeoKeyValue;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("reference.tif");
+    let data = Array2::<u8>::zeros((2, 2));
+    for (matrix, tags) in [
+        (false, &[33_550, 33_922, 34_735, 34_736, 34_737][..]),
+        (true, &[34_264][..]),
+    ] {
+        let mut controls = Vec::new();
+        for (code, step, x) in [(32618, 2., 100.), (32619, 4., 300.)] {
+            let builder = GeoTiffBuilder::new(2, 2)
+                .projected_epsg(code)
+                .geokey(1026, GeoKeyValue::Ascii(format!("Zone {code}")))
+                .geokey(3077, GeoKeyValue::Double(vec![step]));
+            let builder = if matrix {
+                builder.transformation_matrix([
+                    step, 0.25, 0., x, -0.5, -3., 0., 200., 0., 0., 0., 0., 0., 0., 0., 1.,
+                ])
+            } else {
+                builder.pixel_scale(step, 3.).origin(x, 200.)
+            };
+            builder.write_2d(&path, data.view())?;
+            let reference = read_geotiff_reference(&path)?;
+            assert_eq!(reference.crs, Crs::Epsg(u32::from(code)));
+            assert_eq!(
+                (reference.affine.x_scale, reference.affine.origin_x),
+                (step, x)
+            );
+            controls.push(std::fs::read(&path)?);
+        }
+        for &tag in tags {
+            for (a, b) in [(0, 1), (1, 0)] {
+                std::fs::write(&path, repeat_tag(&controls[a], &controls[b], tag))?;
+                let result = read_geotiff_reference(&path);
+                assert!(
+                    matches!(&result, Err(spatial_io::SpatialIoError::GeoTiff { path: p, message })
+                        if p == &path && message.contains(&tag.to_string())),
+                    "tag {tag}, control {a}: {result:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn rejects_ambiguous_geokey_directory() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
