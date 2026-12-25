@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Checks core value construction, deserialization and affine invariants.
+
 #![allow(clippy::float_cmp)]
 
 use spatial_io::{Affine2D, Crs, PixelAnchor, Point2};
@@ -101,4 +106,36 @@ fn mutated_affines_fail_before_transforming() {
             .transform(Point2::new(f64::MAX, 0.).unwrap(), PixelAnchor::Corner)
             .is_err()
     );
+}
+
+#[test]
+fn projjson_requires_unique_decoded_keys_in_each_object() {
+    for text in [
+        r#"{"type":"VerticalCRS","type":"GeographicCRS"}"#,
+        r#"{"axis":[{"direction":"up","direc\u0074ion":"east"}]}"#,
+    ] {
+        assert!(matches!(
+            Crs::projjson(text),
+            Err(spatial_io::SpatialIoError::InvalidProjJson(_))
+        ));
+    }
+    let text = r#"{"axis":[{"id":1},{"id":2}],"other":[true,null,-1,1.25]}"#;
+    assert_eq!(Crs::projjson(text).unwrap(), Crs::ProjJson(text.to_owned()));
+}
+
+#[test]
+fn projjson_distinguishes_reserved_keys_from_values() {
+    for text in [
+        r#"{"$serde_json::private::RawValue":"{}"}"#,
+        r#"{"axis":[{"\u0024serde_json::private::Raw\u0056alue" : "{}"}]}"#,
+        r#"{"value":{"$serde_json::private::Number":"123"}}"#,
+        r#"{"value":{"\u0024serde_json::private::Numb\u0065r":"123"}}"#,
+    ] {
+        assert!(matches!(
+            Crs::projjson(text),
+            Err(spatial_io::SpatialIoError::InvalidProjJson(_))
+        ));
+    }
+    let text = r#"{"name":"$serde_json::private::Number","remarks":"\"$serde_json::private::RawValue\":","values":[1.25,-3e-12,123456789012345678901234567890]}"#;
+    assert_eq!(Crs::projjson(text).unwrap(), Crs::ProjJson(text.to_owned()));
 }

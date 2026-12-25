@@ -1,3 +1,6 @@
+<!-- Audit model: ChatGPT (GPT-6.3 Astra, Max) -->
+<!-- Audit date: 2026-12-25 -->
+
 # Dependency decisions
 
 All public interfaces remain owned by `spatial-io`.
@@ -86,3 +89,7 @@ historical fingerprints. A rejecting retriever denies every unbundled HTTP or
 file reference; the embedded official schemas and all structural checks remain
 enabled. Future validator updates must verify the transitive JSON feature tree
 as well as schema conformance. This correction is tracked in issue #21.
+
+Caller PROJJSON is checked for unique decoded member names before conversion to a JSON object.
+Both writers repeat this check at the publication boundary because callers can construct `Crs::ProjJson` directly.
+The duplicate check leaves numeric conversion to the consumer's selected `serde_json` features.

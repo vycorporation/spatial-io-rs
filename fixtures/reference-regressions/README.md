@@ -1,3 +1,6 @@
+<!-- Audit model: ChatGPT (GPT-6.3 Astra, Max) -->
+<!-- Audit date: 2026-12-25 -->
+
 # GeoTIFF CRS regression fixtures
 
 These two synthetic 2 × 2 byte rasters reproduce CRS identity errors found in

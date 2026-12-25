@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Times 100 conversions of a quarter-circle cubic after a warm-up conversion.
+
 use spatial_io::{CubicBezier, FlattenOptions, Point2, flatten_cubic};
 use std::hint::black_box;
 use std::time::Instant;

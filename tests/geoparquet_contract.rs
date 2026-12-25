@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Reads back WKB and metadata and checks that failed writes preserve prior output.
+
 #![cfg(feature = "geoparquet")]
 #![allow(clippy::float_cmp)]
 
@@ -495,6 +500,10 @@ fn assert_rejected(path: &std::path::Path, collection: &FeatureCollectionV1) {
 }
 
 fn raw_geo_metadata(path: &std::path::Path) -> String {
+    raw_metadata(path, "geo")
+}
+
+fn raw_metadata(path: &std::path::Path, key: &str) -> String {
     let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
     reader
         .metadata()
@@ -502,7 +511,7 @@ fn raw_geo_metadata(path: &std::path::Path) -> String {
         .key_value_metadata()
         .unwrap()
         .iter()
-        .find(|item| item.key == "geo")
+        .find(|item| item.key == key)
         .and_then(|item| item.value.clone())
         .unwrap()
 }
@@ -582,4 +591,114 @@ fn rejects_non_xy_crs_without_replacing_existing_output() {
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
     }
+}
+
+#[test]
+fn conflicting_projjson_keys_cannot_split_footers() {
+    let base = epsg_utils::epsg_to_projjson(4326).unwrap();
+    assert_ambiguous_crs_rejected(base.replacen('{', r#"{"type":"VerticalCRS","#, 1));
+}
+
+const GEOGRAPHIC: &str = r#"{
+    "type":"GeographicCRS","name":"Example",
+    "datum":{"type":"GeodeticReferenceFrame","name":"Reference",
+        "ellipsoid":{"name":"Example","semi_major_axis":6378137,
+                     "inverse_flattening":298.257223563000000001}},
+    "coordinate_system":{"subtype":"ellipsoidal","axis":[
+        {"name":"latitude","abbreviation":"lat","direction":"north","unit":"degree"},
+        {"name":"longitude","abbreviation":"lon","direction":"east","unit":"degree"}]}
+}"#;
+
+#[test]
+fn projjson_wrappers_cannot_substitute_a_crs() {
+    for key in [
+        "$serde_json::private::Number",
+        r"\u0024serde_json::private::Numb\u0065r",
+    ] {
+        let wrapper = format!(r#"{{"{key}":"6378137"}}"#);
+        assert_ambiguous_crs_rejected(GEOGRAPHIC.replace("6378137", &wrapper));
+    }
+    let duplicate = GEOGRAPHIC.replacen('{', r#"{"type":"VerticalCRS","#, 1);
+    let payload = serde_json::to_string(&duplicate).unwrap();
+    for key in [
+        "$serde_json::private::RawValue",
+        r"\u0024serde_json::private::Raw\u0056alue",
+    ] {
+        assert_ambiguous_crs_rejected(format!(r#"{{"{key}":{payload}}}"#));
+    }
+}
+
+fn assert_ambiguous_crs_rejected(text: String) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("ambiguous.parquet");
+    let input = collection(
+        CoordinateSpace::Georeferenced {
+            crs: Crs::ProjJson(text),
+        },
+        vec![feature("xy", line(&[(0., 0.), (1., 1.)]).unwrap(), 7)],
+    );
+    for existing in [false, true] {
+        if existing {
+            std::fs::write(&path, b"preserve me").unwrap();
+        }
+        let result = write_geoparquet(&path, &input, GeoParquetWriteOptions { overwrite: true });
+        assert!(
+            matches!(result, Err(spatial_io::SpatialIoError::InvalidProjJson(_))),
+            "{result:?}"
+        );
+        let streamed = spatial_io::write_line_strings_geoparquet(
+            &path,
+            &input.spatial_reference,
+            &input.attribute_schema,
+            input.features.iter().cloned().map(Ok),
+            spatial_io::GeoParquetStreamOptions::default(),
+        );
+        assert!(
+            matches!(
+                streamed,
+                Err(spatial_io::SpatialIoError::InvalidProjJson(_))
+            ),
+            "{streamed:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(temp.path()).unwrap().count(),
+            usize::from(existing)
+        );
+        if existing {
+            assert_eq!(std::fs::read(&path).unwrap(), b"preserve me");
+        }
+    }
+}
+
+#[test]
+fn projjson_numbers_and_literal_text_survive_both_writers() -> Result<(), Box<dyn std::error::Error>>
+{
+    let temp = tempfile::tempdir()?;
+    let input = collection(
+        CoordinateSpace::Georeferenced {
+            crs: Crs::projjson(GEOGRAPHIC)?,
+        },
+        vec![feature("xy", line(&[(0., 0.), (1., 1.)])?, 7)],
+    );
+    let path = temp.path().join("collection.parquet");
+    let stream_path = temp.path().join("stream.parquet");
+    write_geoparquet(&path, &input, GeoParquetWriteOptions::default())?;
+    spatial_io::write_line_strings_geoparquet(
+        &stream_path,
+        &input.spatial_reference,
+        &input.attribute_schema,
+        input.features.into_iter().map(Ok),
+        spatial_io::GeoParquetStreamOptions::default(),
+    )?;
+    let expected: serde_json::Value = serde_json::from_str(GEOGRAPHIC)?;
+    for file in [&path, &stream_path] {
+        let geo: serde_json::Value = serde_json::from_str(&raw_geo_metadata(file))?;
+        assert_eq!(geo["columns"]["geometry"]["crs"], expected);
+        let provenance: serde_json::Value =
+            serde_json::from_str(&raw_metadata(file, "spatial_io"))?;
+        let reference: SpatialReference =
+            serde_json::from_value(provenance["spatial_reference"].clone())?;
+        assert_eq!(reference, input.spatial_reference);
+    }
+    Ok(())
 }

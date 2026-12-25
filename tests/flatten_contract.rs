@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Checks adaptive error bounds, path seams and typed precision or work failures.
+
 #![allow(clippy::float_cmp)]
 
 use spatial_io::{

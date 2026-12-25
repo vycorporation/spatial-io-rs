@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Checks fixed-interval sampling, including coincident endpoints and limits.
+
 #![allow(clippy::float_cmp)]
 use spatial_io::{CubicBezier, Point2, SpatialIoError, UniformSampleOptions, sample_cubic};
 fn cubic(points: [[f64; 2]; 4]) -> CubicBezier {

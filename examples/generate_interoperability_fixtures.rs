@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Builds the synthetic matrix in an empty directory, publishing its manifest last.
+
 #[cfg(feature = "geoparquet")]
 mod enabled {
     use std::collections::BTreeMap;
@@ -43,11 +48,18 @@ mod enabled {
     );
 
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-        let output = std::env::args_os()
-            .nth(1)
-            .map(PathBuf::from)
-            .ok_or("usage: generate_interoperability_fixtures OUTPUT_DIRECTORY")?;
-        fs::create_dir_all(&output)?;
+        let mut args = std::env::args_os().skip(1);
+        let (Some(output), None) = (args.next(), args.next()) else {
+            return Err("usage: generate_interoperability_fixtures OUTPUT_DIRECTORY".into());
+        };
+        generate(&PathBuf::from(output))
+    }
+
+    fn generate(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        fs::create_dir_all(output)?;
+        if fs::read_dir(output)?.next().transpose()?.is_some() {
+            return Err("fixture output directory must be empty".into());
+        }
 
         let cases = [
             (
@@ -88,9 +100,9 @@ mod enabled {
         ];
         let fixtures = cases
             .into_iter()
-            .map(|case| write_case(&output, case))
+            .map(|case| write_case(output, case))
             .collect::<Result<Vec<_>, _>>()?;
-        write_manifest(&output, fixtures)
+        write_manifest(output, fixtures)
     }
 
     fn pixel_collection() -> Result<FeatureCollectionV1, spatial_io::SpatialIoError> {
@@ -321,7 +333,7 @@ mod enabled {
         let report = write_geoparquet(
             output.join(file),
             &collection,
-            GeoParquetWriteOptions { overwrite: true },
+            GeoParquetWriteOptions::default(),
         )?;
         Ok(record(
             file,
@@ -368,8 +380,20 @@ mod enabled {
         staged.write_all(&bytes)?;
         staged.flush()?;
         staged.as_file().sync_all()?;
-        staged.persist(output.join("manifest.json"))?;
+        // The manifest is the completion record. Never replace another run's
+        // manifest if it appeared after the initial directory check.
+        staged.persist_noclobber(output.join("manifest.json"))?;
         Ok(())
+    }
+
+    #[test]
+    fn refuses_a_partial_or_existing_matrix_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("manifest.json");
+        fs::write(&manifest, b"original").unwrap();
+        assert!(generate(dir.path()).is_err());
+        assert_eq!(fs::read(&manifest).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
 
@@ -379,6 +403,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(feature = "geoparquet"))]
-fn main() {
-    eprintln!("run with --features geoparquet");
+fn main() -> Result<(), &'static str> {
+    Err("run with --features geoparquet")
 }

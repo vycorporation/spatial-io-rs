@@ -1,5 +1,23 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Exports one pixel-space path to an unused file and prints the staged digest.
+
 #[cfg(feature = "geoparquet")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let output = args.next().map_or_else(
+        || std::env::temp_dir().join("spatial-io-example.parquet"),
+        std::path::PathBuf::from,
+    );
+    if args.next().is_some() {
+        return Err("usage: cubic_to_geoparquet [OUTPUT_FILE]".into());
+    }
+    export(&output)
+}
+
+#[cfg(feature = "geoparquet")]
+fn export(output: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use std::collections::BTreeMap;
 
     use spatial_io::{
@@ -70,21 +88,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             conversion_tolerance: Some(derived.tolerance),
         }],
     };
-    let output = std::env::temp_dir().join("spatial-io-example.parquet");
-    let report = write_geoparquet(
-        &output,
-        &collection,
-        GeoParquetWriteOptions { overwrite: true },
-    )?;
+    let report = write_geoparquet(output, &collection, GeoParquetWriteOptions::default())?;
     println!(
-        "wrote {} bytes to {}",
+        "wrote {} bytes to {} (SHA-256 {})",
         report.byte_length,
-        report.path.display()
+        report.path.display(),
+        report.sha256
     );
     Ok(())
 }
 
 #[cfg(not(feature = "geoparquet"))]
-fn main() {
-    eprintln!("run with --features geoparquet");
+fn main() -> Result<(), &'static str> {
+    Err("run with --features geoparquet")
+}
+
+#[cfg(feature = "geoparquet")]
+#[test]
+fn does_not_replace_existing_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing.parquet");
+    std::fs::write(&path, b"original").unwrap();
+    assert!(export(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
 }

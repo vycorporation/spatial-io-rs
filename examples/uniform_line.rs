@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Minimal dependency-light consumer; run without format features.
 use spatial_io::{CubicBezier, Point2, UniformSampleOptions, sample_cubic};
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Checks iterator pull order, row budgets, nullable fields and deterministic chunking.
+
 #![cfg(feature = "geoparquet")]
 use arrow_array::{Array, Float64Array, Int64Array};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -350,4 +355,36 @@ fn omitted_and_explicit_nullable_values_share_the_same_admission_budget() {
         Err(SpatialIoError::ResourceLimit { .. })
     ));
     assert!(!output.exists());
+}
+
+#[test]
+fn invalid_row_is_rejected_before_polling_another_source_item() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("rejected.parquet");
+    for batch_rows in [1, 256] {
+        let mut invalid = feature(0);
+        invalid
+            .attributes
+            .insert("undeclared".repeat(7_000), AttributeValue::Null);
+        let mut pulls = 0;
+        let rows = [Ok(invalid), Err(SpatialIoError::Cancelled)]
+            .into_iter()
+            .inspect(|_| pulls += 1);
+        let result = write_line_strings_geoparquet(
+            &path,
+            &reference(),
+            &fields(),
+            rows,
+            GeoParquetStreamOptions {
+                batch_rows,
+                ..Default::default()
+            },
+        );
+        assert_eq!(pulls, 1, "an invalid row must stop the iterator");
+        assert!(matches!(
+            result,
+            Err(SpatialIoError::IncompatibleAttribute { .. })
+        ));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 }

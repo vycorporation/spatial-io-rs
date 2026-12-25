@@ -1,3 +1,6 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
 //! Coordinate-space, affine, and CRS contracts.
 
 use serde::{Deserialize, Serialize};
@@ -67,24 +70,118 @@ impl Crs {
         Ok(Self::Epsg(code))
     }
 
-    /// Validates that a string contains a JSON object before retaining it.
+    /// Requires a JSON object with unique member names at every level.
+    /// Keys are compared after JSON escape decoding. The two reserved
+    /// `serde_json` member names for numbers and raw JSON are rejected because
+    /// optional parser features can reinterpret the enclosing object.
+    /// The original text is retained for provenance.
     /// The `GeoParquet` writer separately validates the complete CRS against
     /// the bundled PROJJSON schema, including nested fields.
     ///
     /// # Errors
     ///
-    /// Returns [`SpatialIoError::InvalidProjJson`] when parsing fails or the
-    /// root value is not an object.
+    /// Returns [`SpatialIoError::InvalidProjJson`] for malformed or ambiguous
+    /// JSON and for a non-object root.
     pub fn projjson(value: impl Into<String>) -> Result<Self, SpatialIoError> {
         let value = value.into();
-        let parsed: serde_json::Value = serde_json::from_str(&value)
-            .map_err(|error| SpatialIoError::InvalidProjJson(error.to_string()))?;
-        if !parsed.is_object() {
-            return Err(SpatialIoError::InvalidProjJson(
-                "the root value must be an object".to_owned(),
-            ));
-        }
+        parse_projjson(&value)?;
         Ok(Self::ProjJson(value))
+    }
+}
+
+// Check decoded names before a Value map can discard duplicate members.
+// Keep the actual value parser with serde_json so feature unification in a
+// consumer (including arbitrary_precision) preserves its number semantics.
+pub(crate) fn parse_projjson(text: &str) -> Result<serde_json::Value, SpatialIoError> {
+    let invalid = |error: serde_json::Error| SpatialIoError::InvalidProjJson(error.to_string());
+    serde_json::from_str::<UniqueKeys>(text).map_err(invalid)?;
+    reject_reserved_members(text).map_err(invalid)?;
+    let value: serde_json::Value = serde_json::from_str(text).map_err(invalid)?;
+    if !value.is_object() {
+        return Err(SpatialIoError::InvalidProjJson(
+            "the root value must be an object".to_owned(),
+        ));
+    }
+    Ok(value)
+}
+
+// With arbitrary_precision, even a real decimal can reach visit_map as a
+// synthetic Number object. Check actual strings in the validated input before
+// building a Value. Only a member name is followed by a colon. Let serde_json
+// consume each entire string, including escapes and embedded quotes.
+fn reject_reserved_members(mut text: &str) -> Result<(), serde_json::Error> {
+    use serde::de::Error;
+
+    while let Some(start) = text.find('"') {
+        let mut strings = serde_json::Deserializer::from_str(&text[start..]).into_iter::<String>();
+        let name = strings
+            .next()
+            .ok_or_else(|| serde_json::Error::custom("missing JSON string"))??;
+        text = &text[start + strings.byte_offset()..];
+        if matches!(
+            name.as_str(),
+            "$serde_json::private::Number" | "$serde_json::private::RawValue"
+        ) && text.trim_start().starts_with(':')
+        {
+            return Err(serde_json::Error::custom("reserved PROJJSON member"));
+        }
+    }
+    Ok(())
+}
+
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for UniqueKeys {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value with unique object keys")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if !seen.insert(name) {
+                return Err(serde::de::Error::custom("duplicate PROJJSON member"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
     }
 }
 

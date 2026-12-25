@@ -1,4 +1,9 @@
+# Audit model: ChatGPT (GPT-6.3 Astra, Max)
+# Audit date: 2026-12-25
+
 /target/
+
+# Ignore local exports while keeping the two reviewed fixture sets visible.
 *.parquet
 !fixtures/interoperability/*.parquet
 *.tif

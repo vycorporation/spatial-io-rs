@@ -1,3 +1,6 @@
+# Audit model: ChatGPT (GPT-6.3 Astra, Max)
+# Audit date: 2026-12-25
+
 name: Bug report
 description: Report incorrect conversion, metadata, or publication behavior.
 title: "[Bug]: "

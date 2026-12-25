@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Exercises reference extraction with real image directories, raster anchors and malformed tags.
+
 #![cfg(feature = "geotiff")]
 #![allow(clippy::float_cmp)]
 
@@ -250,5 +255,222 @@ fn rejects_projective_raster_matrix_instead_of_dropping_terms()
             "{got:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn rejects_nonfinite_tiepoint_terms() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let data = Array2::<u8>::zeros((2, 2));
+    let path = temp.path().join("bad.tif");
+    GeoTiffBuilder::new(2, 2)
+        .projected_epsg(32618)
+        .pixel_scale(2., 3.)
+        .tiepoint([0., 0., 0., 100., 200., f64::NAN])
+        .write_2d(&path, data.view())?;
+    let result = read_geotiff_reference(&path);
+    assert!(
+        matches!(result, Err(spatial_io::SpatialIoError::GeoTiff { .. })),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_incomplete_or_conflicting_tiepoints() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let data = Array2::<u8>::zeros((2, 2));
+    let path = temp.path().join("tiepoints.tif");
+    GeoTiffBuilder::new(2, 2)
+        .projected_epsg(32618)
+        .pixel_scale(2., 3.)
+        .origin(100., 200.)
+        .write_2d(&path, data.view())?;
+    // Extend a real, little-endian classic TIFF with an additional control.
+    let original = std::fs::read(&path)?;
+    let entry = classic_entry(&original, 33_922);
+    for (length, x, y, valid) in [
+        (12_u32, 999., 999., false),
+        (7, 102., 197., false),
+        (12, 102., 197., true),
+    ] {
+        let mut bytes = original.clone();
+        let offset = u32::try_from(bytes.len())?;
+        bytes[entry + 4..entry + 8].copy_from_slice(&length.to_le_bytes());
+        bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_le_bytes());
+        for value in [0.0_f64, 0., 0., 100., 200., 0., 1., 1., 0., x, y, 0.] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        std::fs::write(&path, bytes)?;
+        let result = read_geotiff_reference(&path);
+        if valid {
+            let reference = result?;
+            assert_eq!(
+                (reference.affine.origin_x, reference.affine.origin_y),
+                (100., 200.)
+            );
+        } else {
+            assert!(
+                matches!(result, Err(spatial_io::SpatialIoError::GeoTiff { .. })),
+                "{result:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+// Locate a 12-byte tag record in our synthetic little-endian classic TIFF.
+fn classic_entry(bytes: &[u8], tag: u16) -> usize {
+    assert_eq!(&bytes[..4], b"II*\0");
+    let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(bytes[ifd..ifd + 2].try_into().unwrap());
+    let first = ifd + 2;
+    (first..first + 12 * usize::from(count))
+        .step_by(12)
+        .find(|&i| bytes[i..i + 2] == tag.to_le_bytes())
+        .unwrap()
+}
+
+// Append a replacement IFD with one more out-of-line tag. Keep the original
+// offsets intact and relocate only the extra tag's data from the other TIFF.
+fn repeat_tag(original: &[u8], other: &[u8], tag: u16) -> Vec<u8> {
+    let ifd = u32::from_le_bytes(original[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(original[ifd..ifd + 2].try_into().unwrap());
+    let pos = classic_entry(original, tag);
+    let extra = classic_entry(other, tag);
+    let offset = u32::from_le_bytes(other[extra + 8..extra + 12].try_into().unwrap());
+    let mut bytes = original.to_vec();
+    let relocated = u32::try_from(bytes.len()).unwrap() + offset;
+    bytes.extend_from_slice(other);
+    let start = u32::try_from(bytes.len()).unwrap();
+    bytes[4..8].copy_from_slice(&start.to_le_bytes());
+    bytes.extend((count + 1).to_le_bytes());
+    bytes.extend_from_slice(&original[ifd + 2..pos]);
+    bytes.extend_from_slice(&other[extra..extra + 8]);
+    bytes.extend(relocated.to_le_bytes());
+    bytes.extend_from_slice(&original[pos..ifd + 2 + 12 * usize::from(count)]);
+    bytes.extend(0_u32.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn rejects_repeated_georeferencing_tags_in_either_order() -> Result<(), Box<dyn std::error::Error>>
+{
+    use geotiff_writer::GeoKeyValue;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("reference.tif");
+    let data = Array2::<u8>::zeros((2, 2));
+    for (matrix, tags) in [
+        (false, &[33_550, 33_922, 34_735, 34_736, 34_737][..]),
+        (true, &[34_264][..]),
+    ] {
+        let mut controls = Vec::new();
+        for (code, step, x) in [(32618, 2., 100.), (32619, 4., 300.)] {
+            let builder = GeoTiffBuilder::new(2, 2)
+                .projected_epsg(code)
+                .geokey(1026, GeoKeyValue::Ascii(format!("Zone {code}")))
+                .geokey(3077, GeoKeyValue::Double(vec![step]));
+            let builder = if matrix {
+                builder.transformation_matrix([
+                    step, 0.25, 0., x, -0.5, -3., 0., 200., 0., 0., 0., 0., 0., 0., 0., 1.,
+                ])
+            } else {
+                builder.pixel_scale(step, 3.).origin(x, 200.)
+            };
+            builder.write_2d(&path, data.view())?;
+            let reference = read_geotiff_reference(&path)?;
+            assert_eq!(reference.crs, Crs::Epsg(u32::from(code)));
+            assert_eq!(
+                (reference.affine.x_scale, reference.affine.origin_x),
+                (step, x)
+            );
+            controls.push(std::fs::read(&path)?);
+        }
+        for &tag in tags {
+            for (a, b) in [(0, 1), (1, 0)] {
+                std::fs::write(&path, repeat_tag(&controls[a], &controls[b], tag))?;
+                let result = read_geotiff_reference(&path);
+                assert!(
+                    matches!(&result, Err(spatial_io::SpatialIoError::GeoTiff { path: p, message })
+                        if p == &path && message.contains(&tag.to_string())),
+                    "tag {tag}, control {a}: {result:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_ambiguous_geokey_directory() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let data = Array2::<u8>::zeros((2, 2));
+    let path = temp.path().join("duplicate.tif");
+    GeoTiffBuilder::new(2, 2)
+        .projected_epsg(32618)
+        .pixel_scale(2., 3.)
+        .origin(100., 200.)
+        .write_2d(&path, data.view())?;
+    let mut bytes = std::fs::read(&path)?;
+    let tag = classic_entry(&bytes, 34_735);
+    let offset = u32::from_le_bytes(bytes[tag + 8..tag + 12].try_into()?) as usize;
+    let count = u16::from_le_bytes(bytes[offset + 6..offset + 8].try_into()?);
+    let end = offset + 8 * (usize::from(count) + 1);
+    let mut keys = bytes[offset..end].to_vec();
+    keys[6..8].copy_from_slice(&(count + 1).to_le_bytes());
+    for key in [3072_u16, 0, 1, 32619] {
+        keys.extend(key.to_le_bytes());
+    }
+    let start = u32::try_from(bytes.len())?;
+    bytes[tag + 4..tag + 8].copy_from_slice(&u32::try_from(keys.len() / 2)?.to_le_bytes());
+    bytes[tag + 8..tag + 12].copy_from_slice(&start.to_le_bytes());
+    bytes.extend(keys);
+    std::fs::write(&path, bytes)?;
+    let result = read_geotiff_reference(&path);
+    assert!(
+        matches!(result, Err(spatial_io::SpatialIoError::GeoTiff { .. })),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_a_reduced_image_transform_paired_with_base_dimensions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let data = Array2::<u8>::zeros((2, 2));
+    let path = temp.path().join("overview-first.tif");
+    GeoTiffBuilder::new(2, 2)
+        .projected_epsg(32618)
+        .pixel_scale(2., 3.)
+        .origin(100., 200.)
+        .write_2d(&path, data.view())?;
+    // Prepend a 1x1 reduced directory with a different affine to the IFD chain.
+    let mut bytes = std::fs::read(&path)?;
+    let first = u32::from_le_bytes(bytes[4..8].try_into()?);
+    let index = first as usize;
+    let count = u16::from_le_bytes(bytes[index..index + 2].try_into()?);
+    let start = u32::try_from(bytes.len())?;
+    bytes[4..8].copy_from_slice(&start.to_le_bytes());
+    bytes.extend((count + 1).to_le_bytes());
+    bytes.extend([254, 0, 4, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    bytes.extend_from_within(index + 2..index + 2 + 12 * usize::from(count));
+    bytes.extend(first.to_le_bytes());
+    for tag in [256, 257, 278, 279] {
+        let pos = classic_entry(&bytes, tag);
+        bytes[pos + 8..pos + 12].copy_from_slice(&1_u32.to_le_bytes());
+    }
+    let scale = classic_entry(&bytes, 33_550);
+    let new_offset = u32::try_from(bytes.len())?;
+    bytes[scale + 8..scale + 12].copy_from_slice(&new_offset.to_le_bytes());
+    for val in [4_f64, 6., 0.] {
+        bytes.extend(val.to_le_bytes());
+    }
+    std::fs::write(&path, bytes)?;
+    let result = read_geotiff_reference(&path);
+    assert!(
+        matches!(result, Err(spatial_io::SpatialIoError::GeoTiff { .. })),
+        "{result:?}"
+    );
     Ok(())
 }

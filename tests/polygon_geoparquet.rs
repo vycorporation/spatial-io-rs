@@ -1,3 +1,8 @@
+// Audit model: ChatGPT (GPT-6.3 Astra, Max)
+// Audit date: 2026-12-25
+
+//! Decodes polygon output to verify ring and component grouping.
+
 #![cfg(feature = "geoparquet")]
 #![allow(clippy::float_cmp)]
 
